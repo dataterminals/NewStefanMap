@@ -1,0 +1,298 @@
+// Builds the static SVG diagram and owns pan/zoom (via viewBox manipulation).
+import { STATIONS, LINES, TRANSFERS, COLORS } from './data.js';
+
+const SVG_NS = 'http://www.w3.org/2000/svg';
+const el = (name, attrs = {}) => {
+  const n = document.createElementNS(SVG_NS, name);
+  for (const [k, v] of Object.entries(attrs)) n.setAttribute(k, v);
+  return n;
+};
+
+export class MapView {
+  constructor(container) {
+    this.container = container;
+    this._bounds = this._computeBounds();
+    this._build();
+    this._initViewBox();
+    this._bindGestures();
+    window.addEventListener('resize', () => this._applyViewBox());
+  }
+
+  _computeBounds() {
+    const xs = Object.values(STATIONS).map((s) => s.x);
+    const ys = Object.values(STATIONS).map((s) => s.y);
+    const padX = 135, padY = 80; // room for terminus labels at the edges
+    return {
+      minX: Math.min(...xs) - padX, minY: Math.min(...ys) - padY,
+      maxX: Math.max(...xs) + padX, maxY: Math.max(...ys) + padY,
+    };
+  }
+
+  _build() {
+    const b = this._bounds;
+    const svg = el('svg', {
+      class: 'map',
+      xmlns: SVG_NS,
+      preserveAspectRatio: 'xMidYMid meet',
+    });
+    svg.setAttribute('viewBox', `${b.minX} ${b.minY} ${b.maxX - b.minX} ${b.maxY - b.minY}`);
+
+    // Layer order: line strokes, station markers, labels, trains.
+    const gLines = el('g', { class: 'lines' });
+    const gStations = el('g', { class: 'stations' });
+    const gLabels = el('g', { class: 'labels' });
+    const gTrains = el('g', { class: 'trains' });
+
+    // Line strokes — each path drawn as a rounded polyline.
+    for (const line of LINES) {
+      for (const path of line.paths) {
+        const d = path.map((id, i) => {
+          const st = STATIONS[id];
+          return `${i === 0 ? 'M' : 'L'}${st.x} ${st.y}`;
+        }).join(' ');
+        gLines.appendChild(el('path', {
+          d,
+          class: `line-stroke line-${line.color}${line.dashed ? ' line-dashed' : ''}`,
+          fill: 'none',
+          stroke: COLORS[line.color],
+        }));
+      }
+    }
+
+    // Stations + labels.
+    const majors = this._majorStations();
+    this._labelSide = this._computeLabelSides();
+    this.stationEls = {};
+    for (const st of Object.values(STATIONS)) {
+      const isTransfer = (TRANSFERS[st.id] || 0) >= 2;
+      const g = el('g', { class: 'station', 'data-id': st.id, tabindex: '0',
+        role: 'button', 'aria-label': st.name });
+      // Generous invisible hit target for touch.
+      g.appendChild(el('circle', { cx: st.x, cy: st.y, r: 16, class: 'station-hit' }));
+      g.appendChild(el('circle', {
+        cx: st.x, cy: st.y, r: isTransfer ? 7 : 4.5,
+        class: `station-dot${isTransfer ? ' station-transfer' : ''}`,
+      }));
+      gStations.appendChild(g);
+      this.stationEls[st.id] = g;
+
+      const label = this._makeLabel(st, majors.has(st.id));
+      gLabels.appendChild(label);
+    }
+
+    svg.appendChild(gLines);
+    svg.appendChild(gStations);
+    svg.appendChild(gLabels);
+    svg.appendChild(gTrains);
+    this.svg = svg;
+    this.gTrains = gTrains;
+    this.container.appendChild(svg);
+  }
+
+  // Alternate label sides along each branch so adjacent labels don't stack.
+  _computeLabelSides() {
+    const side = {};
+    for (const line of LINES) {
+      for (const path of line.paths) {
+        let k = 0;
+        for (const id of path) {
+          if ((TRANSFERS[id] || 0) >= 2) continue; // majors get their own logic
+          if (side[id] === undefined) side[id] = (k % 2 === 0) ? 1 : -1;
+          k++;
+        }
+      }
+    }
+    return side;
+  }
+
+  _majorStations() {
+    const majors = new Set();
+    for (const line of LINES) {
+      for (const path of line.paths) {
+        majors.add(path[0]);
+        majors.add(path[path.length - 1]);
+      }
+    }
+    for (const [id, n] of Object.entries(TRANSFERS)) if (n >= 2) majors.add(id);
+    return majors;
+  }
+
+  // Place a label offset to the "outer" side of the line at that station.
+  _makeLabel(st, isMajor) {
+    const off = this._labelOffset(st, isMajor);
+    const t = el('text', {
+      x: st.x + off.dx, y: st.y + off.dy,
+      class: `label ${isMajor ? 'label--major' : 'label--minor'}`,
+      'text-anchor': off.anchor,
+      'dominant-baseline': off.baseline,
+    });
+    t.textContent = st.name;
+    return t;
+  }
+
+  _labelOffset(st, isMajor) {
+    // Gather neighbours across every path this station appears in.
+    const neighbours = [];
+    for (const line of LINES) {
+      for (const path of line.paths) {
+        const i = path.indexOf(st.id);
+        if (i === -1) continue;
+        if (i > 0) neighbours.push(STATIONS[path[i - 1]]);
+        if (i < path.length - 1) neighbours.push(STATIONS[path[i + 1]]);
+      }
+    }
+    const centroid = { x: 480, y: 900 };
+    let dir;
+    if (neighbours.length === 0) {
+      dir = { x: 1, y: 0 };
+    } else if (neighbours.length === 1) {
+      // Terminus: push beyond the end, away from the single neighbour.
+      dir = norm({ x: st.x - neighbours[0].x, y: st.y - neighbours[0].y });
+    } else {
+      const a = neighbours[0], b = neighbours[neighbours.length - 1];
+      let perp = norm({ x: -(b.y - a.y), y: b.x - a.x });
+      if (isMajor) {
+        // Majors: perpendicular, pointing away from the map centre.
+        const away = { x: st.x - centroid.x, y: st.y - centroid.y };
+        if (perp.x * away.x + perp.y * away.y < 0) perp = { x: -perp.x, y: -perp.y };
+      } else {
+        // Minors: alternate sides down the branch to avoid stacking.
+        perp = { x: perp.x * (this._labelSide[st.id] || 1), y: perp.y * (this._labelSide[st.id] || 1) };
+      }
+      dir = perp;
+    }
+    const L = isMajor ? 13 : 12;
+    const dx = dir.x * L, dy = dir.y * L;
+    let anchor = 'middle';
+    if (dir.x > 0.35) anchor = 'start';
+    else if (dir.x < -0.35) anchor = 'end';
+    let baseline = 'middle';
+    if (dir.y > 0.35) baseline = 'hanging';
+    else if (dir.y < -0.35) baseline = 'auto';
+    return { dx, dy, anchor, baseline };
+  }
+
+  // --- viewBox pan/zoom ---------------------------------------------------
+  _initViewBox() {
+    const b = this._bounds;
+    this.content = { x: b.minX, y: b.minY, w: b.maxX - b.minX, h: b.maxY - b.minY };
+    this.vb = { ...this.content };
+    this.minW = this.content.w / 7;   // max zoom-in
+    this.maxW = this.content.w * 1.4;  // max zoom-out
+    this._fitCentered();
+  }
+
+  // Fit the whole network to the viewport, centring any slack (looks more
+  // deliberate than the content clinging to the top edge).
+  _fitCentered() {
+    const rect = this.container.getBoundingClientRect();
+    const aspect = rect.height / Math.max(rect.width, 1);
+    this.vb.w = this.content.w;
+    this.vb.h = this.vb.w * aspect;
+    this.vb.x = this.content.x - (this.vb.w - this.content.w) / 2;
+    this.vb.y = this.content.y - (this.vb.h - this.content.h) / 2;
+    this._applyViewBox();
+  }
+
+  _applyViewBox() {
+    const rect = this.container.getBoundingClientRect();
+    const aspect = rect.height / Math.max(rect.width, 1);
+    // Keep the viewBox aspect matched to the viewport so meet == fill width.
+    const h = this.vb.w * aspect;
+    this.vb.h = h;
+    this.svg.setAttribute('viewBox', `${this.vb.x} ${this.vb.y} ${this.vb.w} ${this.vb.h}`);
+    const scale = this.content.w / this.vb.w;
+    this.svg.classList.toggle('is-zoomed', scale > 1.55);
+  }
+
+  _fit() { this._fitCentered(); }
+
+  screenToSvg(clientX, clientY) {
+    const rect = this.container.getBoundingClientRect();
+    return {
+      x: this.vb.x + ((clientX - rect.left) / rect.width) * this.vb.w,
+      y: this.vb.y + ((clientY - rect.top) / rect.height) * this.vb.h,
+    };
+  }
+
+  zoomAt(clientX, clientY, factor) {
+    const focus = this.screenToSvg(clientX, clientY);
+    let newW = this.vb.w / factor;
+    newW = Math.max(this.minW, Math.min(this.maxW, newW));
+    const ratio = newW / this.vb.w;
+    // Keep the focal point stationary on screen.
+    this.vb.x = focus.x - (focus.x - this.vb.x) * ratio;
+    this.vb.y = focus.y - (focus.y - this.vb.y) * ratio;
+    this.vb.w = newW;
+    this._applyViewBox();
+  }
+
+  panBy(dxClient, dyClient) {
+    const rect = this.container.getBoundingClientRect();
+    this.vb.x -= (dxClient / rect.width) * this.vb.w;
+    this.vb.y -= (dyClient / rect.height) * this.vb.h;
+    this._applyViewBox();
+  }
+
+  centerOn(x, y) {
+    this.vb.x = x - this.vb.w / 2;
+    this.vb.y = y - this.vb.h / 2;
+    this._applyViewBox();
+  }
+
+  _bindGestures() {
+    const pointers = new Map();
+    let lastMid = null, lastDist = 0, moved = false;
+
+    const onDown = (e) => {
+      this.svg.setPointerCapture?.(e.pointerId);
+      pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      moved = false;
+      if (pointers.size === 2) {
+        const [a, b] = [...pointers.values()];
+        lastDist = Math.hypot(a.x - b.x, a.y - b.y);
+        lastMid = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
+      }
+    };
+    const onMove = (e) => {
+      const p = pointers.get(e.pointerId);
+      if (!p) return;
+      const prev = { ...p };
+      p.x = e.clientX; p.y = e.clientY;
+      if (pointers.size === 1) {
+        const dx = p.x - prev.x, dy = p.y - prev.y;
+        if (Math.abs(dx) + Math.abs(dy) > 2) moved = true;
+        this.panBy(dx, dy);
+      } else if (pointers.size === 2) {
+        const [a, b] = [...pointers.values()];
+        const dist = Math.hypot(a.x - b.x, a.y - b.y);
+        const mid = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
+        if (lastDist > 0) this.zoomAt(mid.x, mid.y, dist / lastDist);
+        if (lastMid) this.panBy(mid.x - lastMid.x, mid.y - lastMid.y);
+        lastDist = dist; lastMid = mid; moved = true;
+      }
+    };
+    const onUp = (e) => {
+      pointers.delete(e.pointerId);
+      if (pointers.size < 2) { lastMid = null; lastDist = 0; }
+    };
+
+    this.svg.addEventListener('pointerdown', onDown);
+    this.svg.addEventListener('pointermove', onMove);
+    this.svg.addEventListener('pointerup', onUp);
+    this.svg.addEventListener('pointercancel', onUp);
+    this.svg.addEventListener('wheel', (e) => {
+      e.preventDefault();
+      this.zoomAt(e.clientX, e.clientY, e.deltaY < 0 ? 1.15 : 1 / 1.15);
+    }, { passive: false });
+
+    // Expose whether the last interaction was a drag (so taps can be ignored).
+    this.wasDragged = () => moved;
+    this.resetFit = () => this._fit();
+  }
+}
+
+function norm(v) {
+  const m = Math.hypot(v.x, v.y) || 1;
+  return { x: v.x / m, y: v.y / m };
+}

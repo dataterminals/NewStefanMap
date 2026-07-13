@@ -1,0 +1,1367 @@
+<meta charset="utf-8">
+<title>Live T Map — Preview</title>
+<div class="preview-banner">Preview · trains are simulated in this sandbox</div>
+<header class="topbar">
+  <div class="brand">
+    <span class="brand-mark">T</span>
+    <div class="brand-status">
+      <span id="status-dot" class="status-dot status-loading"></span>
+      <span id="status-text" class="status-text">Connecting…</span>
+    </div>
+  </div>
+  <div class="topbar-actions">
+    <button id="refresh" class="icon-btn" aria-label="Refresh now" title="Refresh">
+      <svg viewBox="0 0 24 24" width="20" height="20"><path fill="currentColor" d="M12 5V2L8 6l4 4V7a5 5 0 1 1-5 5H5a7 7 0 1 0 7-7z"/></svg>
+    </button>
+    <button id="settings-btn" class="icon-btn" aria-label="Settings" title="Settings">
+      <svg viewBox="0 0 24 24" width="20" height="20"><path fill="currentColor" d="M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8zm8.94 4a6.9 6.9 0 0 0-.14-1.4l2.03-1.58-2-3.46-2.39.96a7 7 0 0 0-2.42-1.4L15.6 2h-4l-.42 2.72a7 7 0 0 0-2.42 1.4l-2.39-.96-2 3.46L4.4 10.6a7 7 0 0 0 0 2.8l-2.03 1.58 2 3.46 2.39-.96a7 7 0 0 0 2.42 1.4L11.6 22h4l.42-2.72a7 7 0 0 0 2.42-1.4l2.39.96 2-3.46-2.03-1.58c.09-.46.14-.93.14-1.4z"/></svg>
+    </button>
+  </div>
+</header>
+<main id="map" class="map-container"></main>
+<button id="recenter" class="fab" aria-label="Recenter map" title="Recenter">
+  <svg viewBox="0 0 24 24" width="22" height="22"><path fill="currentColor" d="M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8zm9 3h-2.06A7 7 0 0 0 13 5.06V3h-2v2.06A7 7 0 0 0 5.06 11H3v2h2.06A7 7 0 0 0 11 18.94V21h2v-2.06A7 7 0 0 0 18.94 13H21v-2z"/></svg>
+</button>
+<div id="legend" class="legend"></div>
+<section id="sheet" class="sheet" aria-live="polite">
+  <button id="sheet-close" class="sheet-close" aria-label="Close">✕</button>
+  <div class="sheet-grip"></div>
+  <div id="sheet-body" class="sheet-body"></div>
+</section>
+<style>
+:root {
+  --bg: #0a0e14;
+  --bg-elev: #141b26;
+  --bg-sheet: #161d29;
+  --line: #263243;
+  --text: #eef2f7;
+  --text-dim: #8b98a9;
+  --red: #DA291C;
+  --orange: #ED8B00;
+  --green: #00843D;
+  --blue: #2f6bff; /* brightened from #003DA5 for dark-bg legibility */
+  --safe-top: env(safe-area-inset-top, 0px);
+  --safe-bottom: env(safe-area-inset-bottom, 0px);
+}
+
+* { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+html, body {
+  margin: 0; height: 100%; overflow: hidden;
+  background: var(--bg); color: var(--text);
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, system-ui, sans-serif;
+  overscroll-behavior: none;
+}
+body { display: flex; flex-direction: column; }
+
+/* --- Top bar --- */
+.topbar {
+  position: relative; z-index: 20;
+  display: flex; align-items: center; justify-content: space-between;
+  padding: calc(var(--safe-top) + 8px) 14px 8px;
+  background: linear-gradient(180deg, rgba(10,14,20,.96), rgba(10,14,20,.82) 70%, transparent);
+  backdrop-filter: blur(8px);
+}
+.brand { display: flex; align-items: center; gap: 10px; }
+.brand-mark {
+  width: 30px; height: 30px; border-radius: 50%;
+  background: #fff; color: #0a0e14; font-weight: 800; font-size: 18px;
+  display: grid; place-items: center; letter-spacing: -.5px;
+  box-shadow: 0 2px 8px rgba(0,0,0,.4);
+}
+.brand-status { display: flex; flex-direction: column; line-height: 1.15; }
+.status-text { font-size: 13px; font-weight: 600; color: var(--text); }
+.brand-status { flex-direction: row; align-items: center; gap: 7px; }
+.status-dot { width: 9px; height: 9px; border-radius: 50%; background: var(--text-dim); flex: none; }
+.status-live { background: #35d07f; box-shadow: 0 0 0 0 rgba(53,208,127,.6); animation: pulse 2.4s infinite; }
+.status-loading { background: #f4c04f; }
+.status-error { background: #f0554f; }
+@keyframes pulse {
+  0% { box-shadow: 0 0 0 0 rgba(53,208,127,.5); }
+  70% { box-shadow: 0 0 0 7px rgba(53,208,127,0); }
+  100% { box-shadow: 0 0 0 0 rgba(53,208,127,0); }
+}
+.topbar-actions { display: flex; gap: 6px; }
+.icon-btn {
+  width: 38px; height: 38px; border-radius: 50%; border: none;
+  background: var(--bg-elev); color: var(--text); display: grid; place-items: center;
+  cursor: pointer; transition: background .15s;
+}
+.icon-btn:active { background: #1f2937; }
+
+/* --- Map --- */
+.map-container { position: relative; flex: 1; min-height: 0; touch-action: none; }
+.map { width: 100%; height: 100%; display: block; }
+
+.line-stroke { stroke-width: 7; stroke-linecap: round; stroke-linejoin: round; }
+.line-dashed { stroke-width: 5; stroke-dasharray: 2 10; }
+
+.station-hit { fill: transparent; }
+.station-dot { fill: #0a0e14; stroke: #cfd8e3; stroke-width: 2.5; }
+.station-transfer { fill: #fff; stroke: #0a0e14; stroke-width: 2.5; r: 7; }
+.station.is-active .station-dot { fill: #fff; stroke: #35d07f; stroke-width: 3.5; }
+.station { cursor: pointer; }
+
+.label {
+  fill: var(--text-dim); font-size: 11px; font-weight: 600;
+  paint-order: stroke; stroke: #0a0e14; stroke-width: 3px; stroke-linejoin: round;
+  pointer-events: none; font-family: inherit;
+}
+.label--major { fill: #d6deea; font-size: 12px; }
+.label--minor { display: none; }
+.map.is-zoomed .label--minor { display: block; }
+
+/* --- Trains --- */
+.train { cursor: pointer; }
+.train-halo { fill: rgba(10,14,20,.55); }
+.train-dot { stroke: #fff; stroke-width: 1.6; }
+.train-nub { opacity: .9; }
+.train.is-active .train-dot { stroke: #35d07f; stroke-width: 2.6; }
+.train.is-active .train-halo { fill: rgba(53,208,127,.25); }
+
+/* --- Floating controls --- */
+.fab {
+  position: absolute; right: 14px; bottom: calc(var(--safe-bottom) + 74px);
+  width: 46px; height: 46px; border-radius: 50%; border: none;
+  background: var(--bg-elev); color: var(--text);
+  display: grid; place-items: center; cursor: pointer; z-index: 15;
+  box-shadow: 0 4px 14px rgba(0,0,0,.45);
+}
+.fab:active { background: #1f2937; }
+
+.legend {
+  position: absolute; left: 0; right: 0; bottom: 0; z-index: 15;
+  display: flex; gap: 14px; justify-content: center; flex-wrap: wrap;
+  padding: 10px 14px calc(var(--safe-bottom) + 10px);
+  background: linear-gradient(0deg, rgba(10,14,20,.95), transparent);
+  font-size: 12px; color: var(--text-dim); pointer-events: none;
+}
+.legend-item { display: flex; align-items: center; gap: 5px; font-weight: 600; }
+.legend-item i { width: 11px; height: 11px; border-radius: 3px; display: inline-block; }
+
+/* --- Bottom sheet --- */
+.sheet {
+  position: absolute; left: 0; right: 0; bottom: 0; z-index: 30;
+  background: var(--bg-sheet);
+  border-radius: 20px 20px 0 0;
+  box-shadow: 0 -8px 30px rgba(0,0,0,.5);
+  padding: 8px 18px calc(var(--safe-bottom) + 22px);
+  transform: translateY(110%); transition: transform .28s cubic-bezier(.2,.8,.2,1);
+  max-height: 62%; overflow-y: auto;
+}
+.sheet.open { transform: translateY(0); }
+.sheet-grip { width: 38px; height: 4px; border-radius: 2px; background: #3a4657; margin: 4px auto 12px; }
+.sheet-close {
+  position: absolute; right: 12px; top: 12px; z-index: 2;
+  width: 30px; height: 30px; border-radius: 50%; border: none;
+  background: #232c3a; color: var(--text-dim); font-size: 14px; cursor: pointer;
+}
+.sheet-head { display: flex; gap: 12px; align-items: center; margin-bottom: 14px; padding-right: 34px; }
+.sheet-head h2 { margin: 0; font-size: 20px; font-weight: 700; }
+.sheet-sub { margin: 2px 0 0; font-size: 13px; color: var(--text-dim); }
+
+.pred-list { display: flex; flex-direction: column; gap: 2px; }
+.pred-row {
+  display: flex; align-items: center; gap: 12px;
+  padding: 12px 4px; border-top: 1px solid var(--line);
+}
+.pred-row:first-child { border-top: none; }
+.pred-badge {
+  flex: none; min-width: 26px; height: 26px; padding: 0 7px; border-radius: 7px;
+  font-weight: 800; font-size: 14px; display: grid; place-items: center;
+}
+.pred-dest { flex: 1; font-weight: 600; font-size: 15px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pred-times { color: var(--text-dim); font-size: 14px; display: flex; align-items: baseline; gap: 4px; }
+.pred-times b { color: var(--text); font-size: 17px; font-weight: 700; }
+.pred-times .dot { opacity: .5; margin: 0 2px; }
+.loading-row { padding: 20px 4px; color: var(--text-dim); text-align: center; }
+
+.train-meta { display: flex; gap: 24px; padding: 4px; }
+.train-meta > div { display: flex; flex-direction: column; }
+.train-meta span { font-size: 12px; color: var(--text-dim); }
+.train-meta b { font-size: 17px; font-weight: 700; margin-top: 2px; }
+
+.field { display: flex; flex-direction: column; gap: 6px; margin: 4px 0 12px; }
+.field span { font-size: 13px; color: var(--text-dim); font-weight: 600; }
+.field input {
+  background: #0d131c; border: 1px solid var(--line); border-radius: 10px;
+  padding: 12px 14px; color: var(--text); font-size: 15px; font-family: inherit;
+}
+.hint { font-size: 12.5px; color: var(--text-dim); line-height: 1.5; margin: 0 0 16px; }
+.btn-primary {
+  width: 100%; padding: 13px; border: none; border-radius: 12px;
+  background: #35d07f; color: #06231a; font-size: 15px; font-weight: 700; cursor: pointer;
+}
+
+
+/* Preview shell: pin the app to the artifact viewport */
+html, body { height: 100%; }
+body { position: relative; }
+.preview-banner {
+  position: absolute; top: 0; left: 0; right: 0; z-index: 40;
+  font-size: 11.5px; font-weight: 600; letter-spacing: .01em;
+  text-align: center; padding: 5px 12px;
+  color: #9fb0c4; background: rgba(10,14,20,.9); border-bottom: 1px solid #1c2634;
+}
+.topbar { padding-top: calc(var(--safe-top) + 30px); }
+
+</style>
+<script>
+// MBTA rapid-transit schematic geometry & metadata.
+//
+// This file is the single source of truth for the diagram. Everything else is
+// data-driven from it. Coordinates live in an abstract 0..1000 (x) space and an
+// unbounded y; the SVG viewBox is derived from the station bounds at load time.
+//
+// Station ids are the MBTA GTFS *parent station* ids ("place-*"). Live vehicle
+// data reports child platform stops; we resolve those to parents at runtime and
+// look them up here, so these ids must match the API. A dev-time self-check
+// (see api.js `auditStations`) flags any id the live API doesn't recognise.
+
+const COLORS = {
+  red: '#DA291C',
+  orange: '#ED8B00',
+  blue: '#003DA5',
+  green: '#00843D',
+  silver: '#7C878E',
+};
+
+// Which API route ids feed each drawn line. Used to bucket live vehicles.
+const ROUTE_COLOR = {
+  Red: 'red',
+  Mattapan: 'red',
+  Orange: 'orange',
+  Blue: 'blue',
+  'Green-B': 'green',
+  'Green-C': 'green',
+  'Green-D': 'green',
+  'Green-E': 'green',
+};
+
+// --- Stations -------------------------------------------------------------
+// s(id, name, x, y). Kept terse so the whole network is scannable.
+const S = {};
+function s(id, name, x, y) { S[id] = { id, name, x, y }; return id; }
+
+// Red Line — trunk (Alewife -> JFK/UMass), running NW to downtown.
+s('place-alfcl', 'Alewife', 160, 150);
+s('place-davis', 'Davis', 198, 224);
+s('place-portr', 'Porter', 236, 298);
+s('place-harsq', 'Harvard', 274, 372);
+s('place-cntsq', 'Central', 312, 446);
+s('place-knncl', 'Kendall/MIT', 352, 532);
+s('place-chmnl', 'Charles/MGH', 410, 650);
+s('place-pktrm', 'Park Street', 452, 772);
+s('place-dwnxg', 'Downtown Crossing', 566, 812);
+s('place-sstat', 'South Station', 636, 860);
+s('place-brdwy', 'Broadway', 690, 940);
+s('place-andrw', 'Andrew', 726, 1022);
+s('place-jfk',   'JFK/UMass', 762, 1108);
+// Red — Ashmont branch
+s('place-shmnl', 'Savin Hill', 726, 1196);
+s('place-fldcr', 'Fields Corner', 726, 1276);
+s('place-smmnl', 'Shawmut', 726, 1356);
+s('place-asmnl', 'Ashmont', 726, 1436);
+// Red — Braintree branch
+s('place-nqncy', 'North Quincy', 860, 1196);
+s('place-wlsta', 'Wollaston', 892, 1278);
+s('place-qnctr', 'Quincy Center', 924, 1360);
+s('place-qamnl', 'Quincy Adams', 956, 1442);
+s('place-brntn', 'Braintree', 988, 1524);
+// Mattapan trolley (Ashmont -> Mattapan)
+s('place-cedgr', 'Cedar Grove', 668, 1500);
+s('place-butlr', 'Butler', 636, 1560);
+s('place-miltt', 'Milton', 604, 1616);
+s('place-cenav', 'Central Avenue', 572, 1668);
+s('place-valrd', 'Valley Road', 540, 1716);
+s('place-capst', 'Capen Street', 508, 1760);
+s('place-matt',  'Mattapan', 470, 1806);
+
+// Orange Line (Oak Grove -> Forest Hills), the near-vertical spine.
+s('place-ogmnl', 'Oak Grove', 596, 150);
+s('place-mlmnl', 'Malden Center', 596, 224);
+s('place-welln', 'Wellington', 596, 298);
+s('place-astao', 'Assembly', 596, 372);
+s('place-sull',  'Sullivan Square', 596, 446);
+s('place-ccmnl', 'Community College', 578, 520);
+s('place-north', 'North Station', 546, 610);
+s('place-haecl', 'Haymarket', 588, 668);
+s('place-state', 'State', 648, 716);
+// (Downtown Crossing shared with Red, defined above)
+s('place-chncl', 'Chinatown', 604, 884);
+s('place-tumnl', 'Tufts Medical Center', 584, 958);
+s('place-bbsta', 'Back Bay', 552, 1032);
+s('place-masta', 'Massachusetts Avenue', 536, 1106);
+s('place-rugg',  'Ruggles', 524, 1180);
+s('place-rcmnl', 'Roxbury Crossing', 512, 1254);
+s('place-jaksn', 'Jackson Square', 500, 1328);
+s('place-sbmnl', 'Stony Brook', 488, 1402);
+s('place-grnst', 'Green Street', 476, 1476);
+s('place-forhl', 'Forest Hills', 464, 1550);
+
+// Blue Line (Wonderland -> Bowdoin), arriving from the NE.
+s('place-wondl', 'Wonderland', 946, 300);
+s('place-rbmnl', 'Revere Beach', 912, 366);
+s('place-bmmnl', 'Beachmont', 878, 432);
+s('place-sdmnl', 'Suffolk Downs', 844, 498);
+s('place-orhte', 'Orient Heights', 810, 560);
+s('place-wimnl', 'Wood Island', 784, 616);
+s('place-aport', 'Airport', 762, 668);
+s('place-mvbcl', 'Maverick', 744, 714);
+s('place-aqucl', 'Aquarium', 712, 726);
+// State shared (Orange)
+s('place-gover', 'Government Center', 512, 716);
+s('place-bomnl', 'Bowdoin', 432, 700);
+
+// Green Line — northern GLX legs.
+// E leg (Medford/Tufts) and D leg (Union Square) join at Lechmere.
+s('place-mdftf', 'Medford/Tufts', 392, 300);
+s('place-balsq', 'Ball Square', 406, 350);
+s('place-mgngl', 'Magoun Square', 420, 398);
+s('place-gilmn', 'Gilman Square', 434, 446);
+s('place-esomr', 'East Somerville', 448, 494);
+s('place-unsqu', 'Union Square', 408, 540);
+s('place-lech',  'Lechmere', 470, 584);
+s('place-spmnl', 'Science Park', 510, 616);
+// (North Station, Haymarket, Government Center, Park Street shared)
+s('place-boyls', 'Boylston', 420, 822);
+s('place-armnl', 'Arlington', 388, 868);
+s('place-coecl', 'Copley', 356, 912);
+// Green E leg south (Copley -> Heath Street)
+s('place-prmnl', 'Prudential', 352, 962);
+s('place-symcl', 'Symphony', 336, 1010);
+s('place-nuniv', 'Northeastern University', 320, 1058);
+s('place-mfa',   'Museum of Fine Arts', 304, 1106);
+s('place-lngmd', 'Longwood Medical Area', 288, 1154);
+s('place-brmnl', 'Brigham Circle', 272, 1202);
+s('place-fenwd', 'Fenwood Road', 256, 1246);
+s('place-mispk', 'Mission Park', 240, 1288);
+s('place-rvrwy', 'Riverway', 224, 1330);
+s('place-bckhl', 'Back of the Hill', 208, 1372);
+s('place-hsmnl', 'Heath Street', 192, 1414);
+// Green B/C/D shared: Copley -> Hynes -> Kenmore
+s('place-hymnl', 'Hynes Convention Center', 320, 902);
+s('place-kencl', 'Kenmore', 264, 918);
+// Green D branch (Kenmore -> Riverside), fanning SW.
+s('place-fenwy', 'Fenway', 224, 972);
+s('place-longw', 'Longwood', 200, 1016);
+s('place-bvmnl', 'Brookline Village', 180, 1060);
+s('place-brkhl', 'Brookline Hills', 160, 1104);
+s('place-bcnfd', 'Beaconsfield', 140, 1148);
+s('place-rsmnl', 'Reservoir', 120, 1192);
+s('place-chhil', 'Chestnut Hill', 100, 1236);
+s('place-newto', 'Newton Centre', 84, 1280);
+s('place-newtn', 'Newton Highlands', 68, 1324);
+s('place-eliot', 'Eliot', 54, 1366);
+s('place-waban', 'Waban', 42, 1408);
+s('place-woodl', 'Woodland', 32, 1450);
+s('place-river', 'Riverside', 24, 1492);
+// Green C branch (Kenmore -> Cleveland Circle), flat W along Beacon St.
+s('place-smary', "St. Mary's Street", 246, 911);
+s('place-hwsst', 'Hawes Street', 227, 904);
+s('place-kntst', 'Kent Street', 209, 897);
+s('place-stpul', 'St. Paul Street', 190, 890);
+s('place-cool',  'Coolidge Corner', 172, 884);
+s('place-sumav', 'Summit Avenue', 153, 877);
+s('place-bndhl', 'Brandon Hall', 135, 870);
+s('place-fbkst', 'Fairbanks Street', 116, 863);
+s('place-bcnwa', 'Washington Square', 98, 856);
+s('place-tapst', 'Tappan Street', 79, 849);
+s('place-denrd', 'Dean Road', 61, 842);
+s('place-engav', 'Englewood Avenue', 42, 835);
+s('place-clmnl', 'Cleveland Circle', 24, 828);
+// Green B branch (Kenmore -> Boston College), climbing NW along Comm Ave.
+s('place-bland', 'Blandford Street', 251, 895);
+s('place-buest', 'Boston University East', 238, 872);
+s('place-bucen', 'Boston University Central', 226, 849);
+s('place-amory', 'Amory Street', 213, 826);
+s('place-babck', 'Babcock Street', 200, 802);
+s('place-brico', 'Packards Corner', 188, 779);
+s('place-harvd', 'Harvard Avenue', 175, 756);
+s('place-grigg', 'Griggs Street', 162, 733);
+s('place-alsgr', 'Allston Street', 150, 710);
+s('place-wrnst', 'Warren Street', 137, 687);
+s('place-wascm', 'Washington Street', 124, 664);
+s('place-sthld', 'Sutherland Road', 111, 641);
+s('place-chswk', 'Chiswick Road', 99, 618);
+s('place-chill', 'Chestnut Hill Avenue', 86, 595);
+s('place-sougr', 'South Street', 73, 571);
+s('place-lake',  'Boston College', 60, 548);
+
+const STATIONS = S;
+
+// --- Lines ----------------------------------------------------------------
+// Each entry is one drawn poly-path. Green is expressed as four full branch
+// paths that overlap on the shared trunk (same colour, so overlap is invisible).
+// `routes` lists the API route ids whose vehicles ride this colour.
+const RED_TRUNK = [
+  'place-alfcl','place-davis','place-portr','place-harsq','place-cntsq',
+  'place-knncl','place-chmnl','place-pktrm','place-dwnxg','place-sstat',
+  'place-brdwy','place-andrw','place-jfk',
+];
+const GREEN_TRUNK = [
+  'place-north','place-haecl','place-gover','place-pktrm','place-boyls',
+  'place-armnl','place-coecl',
+];
+const GREEN_NORTH_E = ['place-mdftf','place-balsq','place-mgngl','place-gilmn','place-esomr','place-lech','place-spmnl','place-north'];
+const GREEN_NORTH_D = ['place-unsqu','place-lech','place-spmnl','place-north'];
+const GREEN_BCD = ['place-coecl','place-hymnl','place-kencl'];
+
+const LINES = [
+  {
+    id: 'red', color: 'red', routes: ['Red'],
+    paths: [
+      [...RED_TRUNK, 'place-shmnl','place-fldcr','place-smmnl','place-asmnl'],
+      [...RED_TRUNK, 'place-nqncy','place-wlsta','place-qnctr','place-qamnl','place-brntn'],
+    ],
+  },
+  {
+    id: 'mattapan', color: 'red', routes: ['Mattapan'], dashed: true,
+    paths: [['place-asmnl','place-cedgr','place-butlr','place-miltt','place-cenav','place-valrd','place-capst','place-matt']],
+  },
+  {
+    id: 'orange', color: 'orange', routes: ['Orange'],
+    paths: [[
+      'place-ogmnl','place-mlmnl','place-welln','place-astao','place-sull','place-ccmnl',
+      'place-north','place-haecl','place-state','place-dwnxg','place-chncl','place-tumnl',
+      'place-bbsta','place-masta','place-rugg','place-rcmnl','place-jaksn','place-sbmnl',
+      'place-grnst','place-forhl',
+    ]],
+  },
+  {
+    id: 'blue', color: 'blue', routes: ['Blue'],
+    paths: [[
+      'place-wondl','place-rbmnl','place-bmmnl','place-sdmnl','place-orhte','place-wimnl',
+      'place-aport','place-mvbcl','place-aqucl','place-state','place-gover','place-bomnl',
+    ]],
+  },
+  {
+    id: 'green-e', color: 'green', routes: ['Green-E'],
+    paths: [[
+      ...GREEN_NORTH_E, ...GREEN_TRUNK.slice(1),
+      'place-prmnl','place-symcl','place-nuniv','place-mfa','place-lngmd','place-brmnl',
+      'place-fenwd','place-mispk','place-rvrwy','place-bckhl','place-hsmnl',
+    ]],
+  },
+  {
+    id: 'green-d', color: 'green', routes: ['Green-D'],
+    paths: [[
+      ...GREEN_NORTH_D, ...GREEN_TRUNK.slice(1), ...GREEN_BCD.slice(1),
+      'place-fenwy','place-longw','place-bvmnl','place-brkhl','place-bcnfd','place-rsmnl',
+      'place-chhil','place-newto','place-newtn','place-eliot','place-waban','place-woodl','place-river',
+    ]],
+  },
+  {
+    id: 'green-c', color: 'green', routes: ['Green-C'],
+    paths: [[
+      ...GREEN_TRUNK, ...GREEN_BCD.slice(1),
+      'place-smary','place-hwsst','place-kntst','place-stpul','place-cool','place-sumav',
+      'place-bndhl','place-fbkst','place-bcnwa','place-tapst','place-denrd','place-engav','place-clmnl',
+    ]],
+  },
+  {
+    id: 'green-b', color: 'green', routes: ['Green-B'],
+    paths: [[
+      ...GREEN_TRUNK, ...GREEN_BCD.slice(1),
+      'place-bland','place-buest','place-bucen','place-amory','place-babck','place-brico',
+      'place-harvd','place-grigg','place-alsgr','place-wrnst','place-wascm','place-sthld',
+      'place-chswk','place-chill','place-sougr','place-lake',
+    ]],
+  },
+];
+
+// Human labels for the legend / route badges.
+const LINE_META = [
+  { key: 'red', label: 'Red Line', color: COLORS.red },
+  { key: 'orange', label: 'Orange Line', color: COLORS.orange },
+  { key: 'green', label: 'Green Line', color: COLORS.green },
+  { key: 'blue', label: 'Blue Line', color: COLORS.blue },
+];
+
+// Derived: how many distinct colours touch each station (>=2 => transfer).
+const TRANSFERS = (() => {
+  const byStation = {};
+  for (const line of LINES) {
+    for (const path of line.paths) {
+      for (const id of path) {
+        (byStation[id] ||= new Set()).add(line.color);
+      }
+    }
+  }
+  const out = {};
+  for (const [id, set] of Object.entries(byStation)) out[id] = set.size;
+  return out;
+})();
+
+// All API route ids we track for live vehicles.
+const TRACKED_ROUTES = ['Red','Mattapan','Orange','Blue','Green-B','Green-C','Green-D','Green-E'];
+
+// Thin client for the MBTA v3 API (https://api-v3.mbta.com).
+//
+// Runs entirely in the browser. The API is CORS-enabled and works keyless at a
+// low rate (~20 req/min per IP); an optional personal key raises that ceiling.
+// We poll rather than stream: a single /vehicles request with the stop + trip
+// included gives us everything needed to place every train in one round-trip.
+
+const BASE = 'https://api-v3.mbta.com';
+
+class MbtaApi {
+  constructor(apiKey = '') { this.apiKey = apiKey; }
+
+  _url(path, params = {}) {
+    const u = new URL(BASE + path);
+    for (const [k, v] of Object.entries(params)) u.searchParams.set(k, v);
+    if (this.apiKey) u.searchParams.set('api_key', this.apiKey);
+    return u.toString();
+  }
+
+  async _get(path, params, signal) {
+    const res = await fetch(this._url(path, params), {
+      signal,
+      headers: { Accept: 'application/vnd.api+json' },
+    });
+    if (!res.ok) throw new Error(`MBTA ${res.status} on ${path}`);
+    return res.json();
+  }
+
+  // One request → every active rapid-transit train, resolved to a parent
+  // station id we can place on the diagram.
+  async vehicles(routeIds, signal) {
+    const body = await this._get('/vehicles', {
+      'filter[route]': routeIds.join(','),
+      include: 'stop,trip',
+      'fields[vehicle]': 'current_status,direction_id,bearing,updated_at,label,occupancy_status',
+      'fields[stop]': 'name',
+      'fields[trip]': 'headsign',
+    }, signal);
+
+    const childToParent = {};
+    const headsigns = {};
+    for (const inc of body.included || []) {
+      if (inc.type === 'stop') {
+        childToParent[inc.id] = inc.relationships?.parent_station?.data?.id || inc.id;
+      } else if (inc.type === 'trip') {
+        headsigns[inc.id] = inc.attributes?.headsign || '';
+      }
+    }
+
+    return (body.data || []).map((v) => {
+      const childStop = v.relationships?.stop?.data?.id || null;
+      const tripId = v.relationships?.trip?.data?.id || null;
+      return {
+        id: v.id,
+        routeId: v.relationships?.route?.data?.id || null,
+        stationId: childStop ? (childToParent[childStop] || childStop) : null,
+        status: v.attributes?.current_status || null, // STOPPED_AT | INCOMING_AT | IN_TRANSIT_TO
+        directionId: v.attributes?.direction_id,
+        bearing: v.attributes?.bearing,
+        label: v.attributes?.label || v.id,
+        occupancy: v.attributes?.occupancy_status || null,
+        headsign: tripId ? (headsigns[tripId] || '') : '',
+        updatedAt: v.attributes?.updated_at || null,
+      };
+    }).filter((v) => v.stationId && v.routeId);
+  }
+
+  // Upcoming arrivals at one parent station, grouped for display.
+  async predictions(stationId, signal) {
+    const body = await this._get('/predictions', {
+      'filter[stop]': stationId,
+      sort: 'arrival_time',
+      include: 'route,trip',
+      'fields[prediction]': 'arrival_time,departure_time,direction_id,status',
+      'fields[route]': 'color,text_color,long_name,direction_destinations,direction_names',
+      'fields[trip]': 'headsign',
+    }, signal);
+
+    const routes = {};
+    const trips = {};
+    for (const inc of body.included || []) {
+      if (inc.type === 'route') routes[inc.id] = inc.attributes;
+      else if (inc.type === 'trip') trips[inc.id] = inc.attributes;
+    }
+
+    const now = Date.now();
+    const out = [];
+    for (const p of body.data || []) {
+      const t = p.attributes.arrival_time || p.attributes.departure_time;
+      if (!t) continue;
+      const when = new Date(t).getTime();
+      const seconds = Math.round((when - now) / 1000);
+      if (seconds < -30) continue; // already gone
+      const routeId = p.relationships?.route?.data?.id;
+      const tripId = p.relationships?.trip?.data?.id;
+      const route = routes[routeId] || {};
+      const dir = p.attributes.direction_id;
+      out.push({
+        routeId,
+        color: route.color ? `#${route.color}` : '#666',
+        textColor: route.text_color ? `#${route.text_color}` : '#fff',
+        headsign: (tripId && trips[tripId]?.headsign) ||
+          (route.direction_destinations && route.direction_destinations[dir]) || '',
+        directionName: (route.direction_names && route.direction_names[dir]) || '',
+        directionId: dir,
+        seconds,
+        status: p.attributes.status || null,
+      });
+    }
+    return out;
+  }
+
+  // Dev aid: which of our schematic station ids does the live API not know?
+  async auditStations(routeIds, knownIds, signal) {
+    const body = await this._get('/stops', {
+      'filter[route]': routeIds.join(','),
+      'filter[location_type]': '1',
+      'fields[stop]': 'name',
+    }, signal);
+    const live = new Set((body.data || []).map((s) => s.id));
+    const missing = [...knownIds].filter((id) => !live.has(id));
+    const extra = [...live].filter((id) => !knownIds.has(id));
+    return { missing, extra, liveCount: live.size };
+  }
+}
+
+// Builds the static SVG diagram and owns pan/zoom (via viewBox manipulation).
+
+
+const SVG_NS = 'http://www.w3.org/2000/svg';
+const el = (name, attrs = {}) => {
+  const n = document.createElementNS(SVG_NS, name);
+  for (const [k, v] of Object.entries(attrs)) n.setAttribute(k, v);
+  return n;
+};
+
+class MapView {
+  constructor(container) {
+    this.container = container;
+    this._bounds = this._computeBounds();
+    this._build();
+    this._initViewBox();
+    this._bindGestures();
+    window.addEventListener('resize', () => this._applyViewBox());
+  }
+
+  _computeBounds() {
+    const xs = Object.values(STATIONS).map((s) => s.x);
+    const ys = Object.values(STATIONS).map((s) => s.y);
+    const padX = 135, padY = 80; // room for terminus labels at the edges
+    return {
+      minX: Math.min(...xs) - padX, minY: Math.min(...ys) - padY,
+      maxX: Math.max(...xs) + padX, maxY: Math.max(...ys) + padY,
+    };
+  }
+
+  _build() {
+    const b = this._bounds;
+    const svg = el('svg', {
+      class: 'map',
+      xmlns: SVG_NS,
+      preserveAspectRatio: 'xMidYMid meet',
+    });
+    svg.setAttribute('viewBox', `${b.minX} ${b.minY} ${b.maxX - b.minX} ${b.maxY - b.minY}`);
+
+    // Layer order: line strokes, station markers, labels, trains.
+    const gLines = el('g', { class: 'lines' });
+    const gStations = el('g', { class: 'stations' });
+    const gLabels = el('g', { class: 'labels' });
+    const gTrains = el('g', { class: 'trains' });
+
+    // Line strokes — each path drawn as a rounded polyline.
+    for (const line of LINES) {
+      for (const path of line.paths) {
+        const d = path.map((id, i) => {
+          const st = STATIONS[id];
+          return `${i === 0 ? 'M' : 'L'}${st.x} ${st.y}`;
+        }).join(' ');
+        gLines.appendChild(el('path', {
+          d,
+          class: `line-stroke line-${line.color}${line.dashed ? ' line-dashed' : ''}`,
+          fill: 'none',
+          stroke: COLORS[line.color],
+        }));
+      }
+    }
+
+    // Stations + labels.
+    const majors = this._majorStations();
+    this._labelSide = this._computeLabelSides();
+    this.stationEls = {};
+    for (const st of Object.values(STATIONS)) {
+      const isTransfer = (TRANSFERS[st.id] || 0) >= 2;
+      const g = el('g', { class: 'station', 'data-id': st.id, tabindex: '0',
+        role: 'button', 'aria-label': st.name });
+      // Generous invisible hit target for touch.
+      g.appendChild(el('circle', { cx: st.x, cy: st.y, r: 16, class: 'station-hit' }));
+      g.appendChild(el('circle', {
+        cx: st.x, cy: st.y, r: isTransfer ? 7 : 4.5,
+        class: `station-dot${isTransfer ? ' station-transfer' : ''}`,
+      }));
+      gStations.appendChild(g);
+      this.stationEls[st.id] = g;
+
+      const label = this._makeLabel(st, majors.has(st.id));
+      gLabels.appendChild(label);
+    }
+
+    svg.appendChild(gLines);
+    svg.appendChild(gStations);
+    svg.appendChild(gLabels);
+    svg.appendChild(gTrains);
+    this.svg = svg;
+    this.gTrains = gTrains;
+    this.container.appendChild(svg);
+  }
+
+  // Alternate label sides along each branch so adjacent labels don't stack.
+  _computeLabelSides() {
+    const side = {};
+    for (const line of LINES) {
+      for (const path of line.paths) {
+        let k = 0;
+        for (const id of path) {
+          if ((TRANSFERS[id] || 0) >= 2) continue; // majors get their own logic
+          if (side[id] === undefined) side[id] = (k % 2 === 0) ? 1 : -1;
+          k++;
+        }
+      }
+    }
+    return side;
+  }
+
+  _majorStations() {
+    const majors = new Set();
+    for (const line of LINES) {
+      for (const path of line.paths) {
+        majors.add(path[0]);
+        majors.add(path[path.length - 1]);
+      }
+    }
+    for (const [id, n] of Object.entries(TRANSFERS)) if (n >= 2) majors.add(id);
+    return majors;
+  }
+
+  // Place a label offset to the "outer" side of the line at that station.
+  _makeLabel(st, isMajor) {
+    const off = this._labelOffset(st, isMajor);
+    const t = el('text', {
+      x: st.x + off.dx, y: st.y + off.dy,
+      class: `label ${isMajor ? 'label--major' : 'label--minor'}`,
+      'text-anchor': off.anchor,
+      'dominant-baseline': off.baseline,
+    });
+    t.textContent = st.name;
+    return t;
+  }
+
+  _labelOffset(st, isMajor) {
+    // Gather neighbours across every path this station appears in.
+    const neighbours = [];
+    for (const line of LINES) {
+      for (const path of line.paths) {
+        const i = path.indexOf(st.id);
+        if (i === -1) continue;
+        if (i > 0) neighbours.push(STATIONS[path[i - 1]]);
+        if (i < path.length - 1) neighbours.push(STATIONS[path[i + 1]]);
+      }
+    }
+    const centroid = { x: 480, y: 900 };
+    let dir;
+    if (neighbours.length === 0) {
+      dir = { x: 1, y: 0 };
+    } else if (neighbours.length === 1) {
+      // Terminus: push beyond the end, away from the single neighbour.
+      dir = norm({ x: st.x - neighbours[0].x, y: st.y - neighbours[0].y });
+    } else {
+      const a = neighbours[0], b = neighbours[neighbours.length - 1];
+      let perp = norm({ x: -(b.y - a.y), y: b.x - a.x });
+      if (isMajor) {
+        // Majors: perpendicular, pointing away from the map centre.
+        const away = { x: st.x - centroid.x, y: st.y - centroid.y };
+        if (perp.x * away.x + perp.y * away.y < 0) perp = { x: -perp.x, y: -perp.y };
+      } else {
+        // Minors: alternate sides down the branch to avoid stacking.
+        perp = { x: perp.x * (this._labelSide[st.id] || 1), y: perp.y * (this._labelSide[st.id] || 1) };
+      }
+      dir = perp;
+    }
+    const L = isMajor ? 13 : 12;
+    const dx = dir.x * L, dy = dir.y * L;
+    let anchor = 'middle';
+    if (dir.x > 0.35) anchor = 'start';
+    else if (dir.x < -0.35) anchor = 'end';
+    let baseline = 'middle';
+    if (dir.y > 0.35) baseline = 'hanging';
+    else if (dir.y < -0.35) baseline = 'auto';
+    return { dx, dy, anchor, baseline };
+  }
+
+  // --- viewBox pan/zoom ---------------------------------------------------
+  _initViewBox() {
+    const b = this._bounds;
+    this.content = { x: b.minX, y: b.minY, w: b.maxX - b.minX, h: b.maxY - b.minY };
+    this.vb = { ...this.content };
+    this.minW = this.content.w / 7;   // max zoom-in
+    this.maxW = this.content.w * 1.4;  // max zoom-out
+    this._fitCentered();
+  }
+
+  // Fit the whole network to the viewport, centring any slack (looks more
+  // deliberate than the content clinging to the top edge).
+  _fitCentered() {
+    const rect = this.container.getBoundingClientRect();
+    const aspect = rect.height / Math.max(rect.width, 1);
+    this.vb.w = this.content.w;
+    this.vb.h = this.vb.w * aspect;
+    this.vb.x = this.content.x - (this.vb.w - this.content.w) / 2;
+    this.vb.y = this.content.y - (this.vb.h - this.content.h) / 2;
+    this._applyViewBox();
+  }
+
+  _applyViewBox() {
+    const rect = this.container.getBoundingClientRect();
+    const aspect = rect.height / Math.max(rect.width, 1);
+    // Keep the viewBox aspect matched to the viewport so meet == fill width.
+    const h = this.vb.w * aspect;
+    this.vb.h = h;
+    this.svg.setAttribute('viewBox', `${this.vb.x} ${this.vb.y} ${this.vb.w} ${this.vb.h}`);
+    const scale = this.content.w / this.vb.w;
+    this.svg.classList.toggle('is-zoomed', scale > 1.55);
+  }
+
+  _fit() { this._fitCentered(); }
+
+  screenToSvg(clientX, clientY) {
+    const rect = this.container.getBoundingClientRect();
+    return {
+      x: this.vb.x + ((clientX - rect.left) / rect.width) * this.vb.w,
+      y: this.vb.y + ((clientY - rect.top) / rect.height) * this.vb.h,
+    };
+  }
+
+  zoomAt(clientX, clientY, factor) {
+    const focus = this.screenToSvg(clientX, clientY);
+    let newW = this.vb.w / factor;
+    newW = Math.max(this.minW, Math.min(this.maxW, newW));
+    const ratio = newW / this.vb.w;
+    // Keep the focal point stationary on screen.
+    this.vb.x = focus.x - (focus.x - this.vb.x) * ratio;
+    this.vb.y = focus.y - (focus.y - this.vb.y) * ratio;
+    this.vb.w = newW;
+    this._applyViewBox();
+  }
+
+  panBy(dxClient, dyClient) {
+    const rect = this.container.getBoundingClientRect();
+    this.vb.x -= (dxClient / rect.width) * this.vb.w;
+    this.vb.y -= (dyClient / rect.height) * this.vb.h;
+    this._applyViewBox();
+  }
+
+  centerOn(x, y) {
+    this.vb.x = x - this.vb.w / 2;
+    this.vb.y = y - this.vb.h / 2;
+    this._applyViewBox();
+  }
+
+  _bindGestures() {
+    const pointers = new Map();
+    let lastMid = null, lastDist = 0, moved = false;
+
+    const onDown = (e) => {
+      this.svg.setPointerCapture?.(e.pointerId);
+      pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      moved = false;
+      if (pointers.size === 2) {
+        const [a, b] = [...pointers.values()];
+        lastDist = Math.hypot(a.x - b.x, a.y - b.y);
+        lastMid = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
+      }
+    };
+    const onMove = (e) => {
+      const p = pointers.get(e.pointerId);
+      if (!p) return;
+      const prev = { ...p };
+      p.x = e.clientX; p.y = e.clientY;
+      if (pointers.size === 1) {
+        const dx = p.x - prev.x, dy = p.y - prev.y;
+        if (Math.abs(dx) + Math.abs(dy) > 2) moved = true;
+        this.panBy(dx, dy);
+      } else if (pointers.size === 2) {
+        const [a, b] = [...pointers.values()];
+        const dist = Math.hypot(a.x - b.x, a.y - b.y);
+        const mid = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
+        if (lastDist > 0) this.zoomAt(mid.x, mid.y, dist / lastDist);
+        if (lastMid) this.panBy(mid.x - lastMid.x, mid.y - lastMid.y);
+        lastDist = dist; lastMid = mid; moved = true;
+      }
+    };
+    const onUp = (e) => {
+      pointers.delete(e.pointerId);
+      if (pointers.size < 2) { lastMid = null; lastDist = 0; }
+    };
+
+    this.svg.addEventListener('pointerdown', onDown);
+    this.svg.addEventListener('pointermove', onMove);
+    this.svg.addEventListener('pointerup', onUp);
+    this.svg.addEventListener('pointercancel', onUp);
+    this.svg.addEventListener('wheel', (e) => {
+      e.preventDefault();
+      this.zoomAt(e.clientX, e.clientY, e.deltaY < 0 ? 1.15 : 1 / 1.15);
+    }, { passive: false });
+
+    // Expose whether the last interaction was a drag (so taps can be ignored).
+    this.wasDragged = () => moved;
+    this.resetFit = () => this._fit();
+  }
+}
+
+function norm(v) {
+  const m = Math.hypot(v.x, v.y) || 1;
+  return { x: v.x / m, y: v.y / m };
+}
+
+// App orchestration: live polling, train animation, and touch interactions.
+
+
+
+
+// SVG_NS declared above in render section
+const $ = (sel) => document.querySelector(sel);
+const lerp = (a, b, t) => a + (b - a) * t;
+const easeInOut = (t) => (t < 0.5 ? 2 * t * t : 1 - Math.pow(-2 * t + 2, 2) / 2);
+
+const MOCK = true; // preview: simulated trains (live MBTA feed is blocked in the sandbox)
+
+// --- Train layer ----------------------------------------------------------
+class TrainLayer {
+  constructor(gTrains, onTap) {
+    this.g = gTrains;
+    this.onTap = onTap;
+    this.trains = new Map(); // id -> {el, cur, from, to, t0, dur, lastStationId, data}
+    this._animating = false;
+  }
+
+  _place(v) {
+    const station = STATIONS[v.stationId];
+    if (!station) return null;
+    const rec = this.trains.get(v.id);
+    let pos;
+    if (v.status === 'STOPPED_AT') {
+      pos = { x: station.x, y: station.y };
+    } else {
+      // Between the previous station we saw this train at and its target.
+      const prevId = rec?.lastStationId;
+      const prev = prevId && STATIONS[prevId] && prevId !== v.stationId
+        ? STATIONS[prevId] : station;
+      const frac = v.status === 'INCOMING_AT' ? 0.82 : 0.45;
+      pos = { x: lerp(prev.x, station.x, frac), y: lerp(prev.y, station.y, frac) };
+    }
+    return pos;
+  }
+
+  update(vehicles) {
+    const seen = new Set();
+    for (const v of vehicles) {
+      seen.add(v.id);
+      const pos = this._place(v);
+      if (!pos) continue;
+      let rec = this.trains.get(v.id);
+      if (!rec) {
+        rec = this._create(v, pos);
+        this.trains.set(v.id, rec);
+      }
+      rec.data = v;
+      if (v.status === 'STOPPED_AT') rec.lastStationId = v.stationId;
+      this._retarget(rec, pos, v.bearing);
+    }
+    // Remove trains that dropped out of the feed.
+    for (const [id, rec] of this.trains) {
+      if (!seen.has(id)) { rec.el.remove(); this.trains.delete(id); }
+    }
+    this._tick();
+  }
+
+  _create(v, pos) {
+    const g = document.createElementNS(SVG_NS, 'g');
+    g.setAttribute('class', `train train-${ROUTE_COLOR[v.routeId] || 'red'}`);
+    g.dataset.id = v.id;
+    const halo = document.createElementNS(SVG_NS, 'circle');
+    halo.setAttribute('r', '9'); halo.setAttribute('class', 'train-halo');
+    const dot = document.createElementNS(SVG_NS, 'circle');
+    dot.setAttribute('r', '6'); dot.setAttribute('class', 'train-dot');
+    dot.setAttribute('fill', COLORS[ROUTE_COLOR[v.routeId] || 'red']);
+    const nub = document.createElementNS(SVG_NS, 'path');
+    nub.setAttribute('class', 'train-nub');
+    nub.setAttribute('d', 'M0,-11 L3,-6 L-3,-6 Z');
+    nub.setAttribute('fill', COLORS[ROUTE_COLOR[v.routeId] || 'red']);
+    g.appendChild(halo); g.appendChild(nub); g.appendChild(dot);
+    this.g.appendChild(g);
+    return { el: g, cur: { ...pos }, from: { ...pos }, to: { ...pos },
+      t0: 0, dur: 0, bearing: v.bearing, lastStationId: v.stationId };
+  }
+
+  _retarget(rec, pos, bearing) {
+    if (pos.x === rec.to.x && pos.y === rec.to.y) return;
+    rec.from = { ...rec.cur };
+    rec.to = { ...pos };
+    rec.t0 = performance.now();
+    rec.dur = 1100;
+    if (typeof bearing === 'number') rec.bearing = bearing;
+  }
+
+  _render(rec) {
+    const b = typeof rec.bearing === 'number' ? ` rotate(${rec.bearing})` : '';
+    rec.el.setAttribute('transform', `translate(${rec.cur.x.toFixed(1)} ${rec.cur.y.toFixed(1)})${b}`);
+  }
+
+  _tick() {
+    if (this._animating) return;
+    this._animating = true;
+    const step = () => {
+      const now = performance.now();
+      let active = false;
+      for (const rec of this.trains.values()) {
+        if (rec.dur > 0) {
+          const t = Math.min(1, (now - rec.t0) / rec.dur);
+          const e = easeInOut(t);
+          rec.cur.x = lerp(rec.from.x, rec.to.x, e);
+          rec.cur.y = lerp(rec.from.y, rec.to.y, e);
+          if (t >= 1) rec.dur = 0; else active = true;
+        }
+        this._render(rec);
+      }
+      if (active) requestAnimationFrame(step);
+      else this._animating = false;
+    };
+    requestAnimationFrame(step);
+  }
+
+  highlight(id) {
+    for (const rec of this.trains.values()) rec.el.classList.toggle('is-active', rec.data?.id === id);
+  }
+  clearHighlight() { for (const rec of this.trains.values()) rec.el.classList.remove('is-active'); }
+  get(id) { return this.trains.get(id)?.data; }
+}
+
+// --- App ------------------------------------------------------------------
+class App {
+  constructor() {
+    this.api = new MbtaApi(localStorage.getItem('mbta_api_key') || '');
+    this.map = new MapView($('#map'));
+    this.trains = new TrainLayer(this.map.gTrains, (id) => this.showTrain(id));
+    this.lastUpdated = 0;
+    this._pollTimer = null;
+    this._abort = null;
+    this._sheetTimer = null;
+    this._bindUI();
+    this._buildLegend();
+    this._startClock();
+    if (MOCK) this._startMock(); else { this.startPolling(); this._auditData(); }
+    /* service worker disabled in preview */
+  }
+
+  // Dev integrity check: flag any schematic station id the live API rejects.
+  async _auditData() {
+    try {
+      const known = new Set(Object.keys(STATIONS));
+      const { missing, liveCount } = await this.api.auditStations(TRACKED_ROUTES, known);
+      if (missing.length) console.warn('[T Map] station ids not in MBTA API:', missing);
+      else console.info(`[T Map] all ${known.size} station ids validated (${liveCount} live stops).`);
+    } catch { /* offline — skip silently */ }
+  }
+
+  _bindUI() {
+    // Unified tap handling. The SVG captures the pointer during drags, so
+    // e.target is unreliable — hit-test by coordinate instead, and treat a tap
+    // as a press that barely moved.
+    let downPt = null;
+    this.map.svg.addEventListener('pointerdown', (e) => {
+      downPt = { x: e.clientX, y: e.clientY, t: performance.now() };
+    });
+    this.map.svg.addEventListener('pointerup', (e) => {
+      if (!downPt) return;
+      const dist = Math.hypot(e.clientX - downPt.x, e.clientY - downPt.y);
+      const dt = performance.now() - downPt.t;
+      downPt = null;
+      if (dist > 8 || dt > 700) return; // a drag or long-press, not a tap
+      const elem = document.elementFromPoint(e.clientX, e.clientY);
+      const train = elem?.closest?.('.train');
+      if (train) { this.showTrain(train.dataset.id); return; }
+      const st = elem?.closest?.('.station');
+      if (st) { this.showStation(st.dataset.id); return; }
+      this.closeSheet();
+    });
+    $('#recenter').addEventListener('click', () => this.map.resetFit());
+    $('#refresh').addEventListener('click', () => this.poll(true));
+    $('#settings-btn').addEventListener('click', () => this._openSettings());
+    $('#sheet-close').addEventListener('click', () => this.closeSheet());
+    document.addEventListener('visibilitychange', () => {
+      if (document.hidden) this._stopPolling();
+      else if (!MOCK) this.startPolling();
+    });
+  }
+
+  _buildLegend() {
+    const wrap = $('#legend');
+    for (const m of LINE_META) {
+      const item = document.createElement('span');
+      item.className = 'legend-item';
+      item.innerHTML = `<i style="background:${m.color}"></i>${m.label.replace(' Line', '')}`;
+      wrap.appendChild(item);
+    }
+  }
+
+  // --- Polling ------------------------------------------------------------
+  get interval() { return this.api.apiKey ? 5000 : 10000; }
+
+  startPolling() {
+    this._stopPolling();
+    this.poll(true);
+  }
+  _stopPolling() {
+    if (this._pollTimer) clearTimeout(this._pollTimer);
+    this._pollTimer = null;
+    this._abort?.abort();
+  }
+
+  async poll(immediate = false) {
+    if (this._pollTimer) { clearTimeout(this._pollTimer); this._pollTimer = null; }
+    this._abort?.abort();
+    this._abort = new AbortController();
+    this._setStatus('loading');
+    try {
+      const vehicles = await this.api.vehicles(TRACKED_ROUTES, this._abort.signal);
+      this.trains.update(vehicles);
+      this.lastUpdated = Date.now();
+      this._setStatus('live', vehicles.length);
+      this._backoff = 0;
+    } catch (err) {
+      if (err.name === 'AbortError') return;
+      this._setStatus('error');
+      this._backoff = Math.min((this._backoff || 0) + 1, 5);
+    }
+    const wait = this.interval * (1 + (this._backoff || 0));
+    this._pollTimer = setTimeout(() => this.poll(), wait);
+  }
+
+  _setStatus(state, count) {
+    const dot = $('#status-dot'), txt = $('#status-text');
+    dot.className = `status-dot status-${state}`;
+    if (state === 'live') { this._trainCount = count; this._renderClock(); }
+    else if (state === 'loading') txt.dataset.state = 'loading';
+    else if (state === 'error') txt.textContent = 'Reconnecting…';
+  }
+
+  _startClock() { setInterval(() => this._renderClock(), 1000); }
+  _renderClock() {
+    const txt = $('#status-text');
+    if (!this.lastUpdated) { txt.textContent = MOCK ? 'Demo mode' : 'Connecting…'; return; }
+    const secs = Math.round((Date.now() - this.lastUpdated) / 1000);
+    const ago = secs < 2 ? 'just now' : secs < 60 ? `${secs}s ago` : `${Math.floor(secs / 60)}m ago`;
+    txt.textContent = `${this._trainCount ?? 0} trains · ${ago}`;
+  }
+
+  // --- Station sheet ------------------------------------------------------
+  async showStation(id) {
+    const st = STATIONS[id];
+    if (!st) return;
+    this.trains.clearHighlight();
+    this._activeStation = id;
+    this.map.stationEls[id]?.classList.add('is-active');
+    for (const [sid, elm] of Object.entries(this.map.stationEls))
+      elm.classList.toggle('is-active', sid === id);
+
+    this._openSheet(`
+      <div class="sheet-head">
+        <div><h2>${st.name}</h2><p class="sheet-sub">Live arrivals</p></div>
+      </div>
+      <div id="pred-list" class="pred-list"><div class="loading-row">Loading arrivals…</div></div>
+    `);
+    this._loadPredictions(id);
+    clearInterval(this._sheetTimer);
+    this._sheetTimer = setInterval(() => this._loadPredictions(id), 15000);
+  }
+
+  async _loadPredictions(id) {
+    if (this._activeStation !== id) return;
+    try {
+      const preds = MOCK ? mockPredictions() : await this.api.predictions(id);
+      if (this._activeStation !== id) return;
+      this._renderPredictions(preds);
+    } catch (e) {
+      const list = $('#pred-list');
+      if (list) list.innerHTML = '<div class="loading-row">Couldn’t load arrivals.</div>';
+    }
+  }
+
+  _renderPredictions(preds) {
+    const list = $('#pred-list');
+    if (!list) return;
+    if (!preds.length) { list.innerHTML = '<div class="loading-row">No upcoming arrivals.</div>'; return; }
+    // Group by direction+destination, keep soonest few.
+    const groups = new Map();
+    for (const p of preds) {
+      const key = `${p.routeId}|${p.directionId}|${p.headsign}`;
+      if (!groups.has(key)) groups.set(key, { p, times: [] });
+      if (groups.get(key).times.length < 3) groups.get(key).times.push(p.seconds);
+    }
+    const rows = [...groups.values()].sort((a, b) => a.times[0] - b.times[0]).slice(0, 8);
+    list.innerHTML = rows.map(({ p, times }) => `
+      <div class="pred-row">
+        <span class="pred-badge" style="background:${p.color};color:${p.textColor}">${routeShort(p.routeId)}</span>
+        <span class="pred-dest">${p.headsign || p.directionName || '—'}</span>
+        <span class="pred-times">${times.map(fmtEta).join('<span class="dot">·</span>')}</span>
+      </div>`).join('');
+  }
+
+  // --- Train sheet --------------------------------------------------------
+  showTrain(id) {
+    const v = this.trains.get(id);
+    if (!v) return;
+    this._activeStation = null;
+    for (const elm of Object.values(this.map.stationEls)) elm.classList.remove('is-active');
+    this.trains.highlight(id);
+    clearInterval(this._sheetTimer);
+    const station = STATIONS[v.stationId];
+    const statusText = {
+      STOPPED_AT: 'Stopped at', INCOMING_AT: 'Arriving at', IN_TRANSIT_TO: 'In transit to',
+    }[v.status] || 'Near';
+    const color = COLORS[ROUTE_COLOR[v.routeId] || 'red'];
+    this._openSheet(`
+      <div class="sheet-head">
+        <span class="pred-badge" style="background:${color};color:#fff">${routeShort(v.routeId)}</span>
+        <div><h2>${v.headsign || 'Train'}</h2>
+        <p class="sheet-sub">${statusText} ${station ? station.name : '—'}</p></div>
+      </div>
+      <div class="train-meta">
+        <div><span>Train</span><b>${v.label}</b></div>
+        ${v.occupancy ? `<div><span>Crowding</span><b>${occText(v.occupancy)}</b></div>` : ''}
+      </div>
+    `);
+  }
+
+  // --- Sheet plumbing -----------------------------------------------------
+  _openSheet(html) {
+    const sheet = $('#sheet');
+    $('#sheet-body').innerHTML = html;
+    sheet.classList.add('open');
+  }
+  closeSheet() {
+    $('#sheet').classList.remove('open');
+    this._activeStation = null;
+    clearInterval(this._sheetTimer);
+    this.trains.clearHighlight();
+    for (const elm of Object.values(this.map.stationEls)) elm.classList.remove('is-active');
+  }
+
+  // --- Settings -----------------------------------------------------------
+  _openSettings() {
+    const cur = this.api.apiKey || '';
+    this._openSheet(`
+      <div class="sheet-head"><div><h2>Settings</h2>
+      <p class="sheet-sub">Optional MBTA API key raises the refresh rate.</p></div></div>
+      <label class="field">
+        <span>MBTA API key</span>
+        <input id="api-key" type="text" placeholder="paste key (optional)" value="${cur}">
+      </label>
+      <p class="hint">Get a free key at <b>api-v3.mbta.com</b>. Stored only on this device.
+      Without one, updates every 10s; with one, every 5s.</p>
+      <button id="save-key" class="btn-primary">Save</button>
+    `);
+    $('#save-key').addEventListener('click', () => {
+      const key = $('#api-key').value.trim();
+      if (key) localStorage.setItem('mbta_api_key', key);
+      else localStorage.removeItem('mbta_api_key');
+      this.api.apiKey = key;
+      this.closeSheet();
+      if (!MOCK) this.startPolling();
+    });
+  }
+
+  _registerSW() {
+    if ('serviceWorker' in navigator) {
+      navigator.serviceWorker.register('sw.js').catch(() => {});
+    }
+  }
+
+  // --- Mock mode (offline visual testing) ---------------------------------
+  _startMock() {
+    const routes = TRACKED_ROUTES;
+    const state = mockVehicles(routes);
+    const tick = () => {
+      mockStep(state);
+      this.trains.update(state.vehicles);
+      this.lastUpdated = Date.now();
+      this._setStatus('live', state.vehicles.length);
+    };
+    tick();
+    setInterval(tick, 2500);
+  }
+}
+
+// --- Formatting helpers ---------------------------------------------------
+function routeShort(routeId) {
+  if (!routeId) return '';
+  if (routeId.startsWith('Green')) return routeId.split('-')[1] || 'G';
+  if (routeId === 'Mattapan') return 'M';
+  return routeId[0];
+}
+function fmtEta(seconds) {
+  if (seconds <= 30) return '<b>Boarding</b>';
+  const m = Math.round(seconds / 60);
+  return m <= 0 ? '<b>Arr</b>' : `<b>${m}</b> min`;
+}
+function occText(o) {
+  return {
+    MANY_SEATS_AVAILABLE: 'Not crowded', FEW_SEATS_AVAILABLE: 'Some room',
+    STANDING_ROOM_ONLY: 'Standing room', CRUSHED_STANDING_ROOM_ONLY: 'Very full',
+    FULL: 'Full',
+  }[o] || o.toLowerCase().replace(/_/g, ' ');
+}
+
+// --- Mock data generator (only used with ?mock) ---------------------------
+function mockVehicles(routes) {
+  return { routes, vehicles: [], seq: 0 };
+}
+function mockStep(state) {
+  // Walk a handful of trains along real station sequences for visual testing.
+  const paths = LINES.flatMap((l) => l.paths.map((p) => ({ route: l.routes[0], p })));
+  if (!paths.length) return;
+  if (!state.walkers) {
+    state.walkers = [];
+    for (let i = 0; i < 40; i++) {
+      const pk = paths[i % paths.length];
+      state.walkers.push({ id: 'm' + i, route: pk.route, path: pk.p,
+        idx: Math.floor(Math.random() * pk.p.length), dir: Math.random() > 0.5 ? 1 : -1,
+        phase: 0 });
+    }
+  }
+  state.vehicles = state.walkers.map((w) => {
+    w.phase += 1;
+    let status = 'IN_TRANSIT_TO';
+    if (w.phase % 3 === 0) {
+      status = 'STOPPED_AT';
+      w.idx += w.dir;
+      if (w.idx >= w.path.length - 1 || w.idx <= 0) w.dir *= -1;
+      w.idx = Math.max(0, Math.min(w.path.length - 1, w.idx));
+    } else if (w.phase % 3 === 2) status = 'INCOMING_AT';
+    const target = w.path[Math.max(0, Math.min(w.path.length - 1, w.idx + (status === 'STOPPED_AT' ? 0 : w.dir)))];
+    return { id: w.id, routeId: w.route, stationId: target, status,
+      directionId: w.dir > 0 ? 0 : 1, bearing: w.dir > 0 ? 135 : 315,
+      label: '15' + w.id.slice(1), headsign: STATIONS[w.path[w.dir > 0 ? w.path.length - 1 : 0]]?.name || '',
+      occupancy: 'FEW_SEATS_AVAILABLE' };
+  });
+}
+function mockPredictions() {
+  const dests = ['Alewife', 'Ashmont', 'Oak Grove', 'Forest Hills', 'Bowdoin'];
+  return dests.slice(0, 3).map((d, i) => ({
+    routeId: ['Red', 'Orange', 'Blue'][i], color: [COLORS.red, COLORS.orange, COLORS.blue][i],
+    textColor: '#fff', headsign: d, directionName: 'Inbound', directionId: i % 2,
+    seconds: 60 * (i + 1) + 40, status: null,
+  }));
+}
+
+const boot = () => { window.app = new App(); };
+if (document.readyState === 'loading') window.addEventListener('DOMContentLoaded', boot); else boot();
+
+</script>

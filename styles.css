@@ -9,6 +9,7 @@
   --orange: #ED8B00;
   --green: #00843D;
   --blue: #2f6bff; /* brightened from #003DA5 for dark-bg legibility */
+  --commuter: #C264B0; /* commuter-rail purple, brightened for dark bg */
   --safe-top: env(safe-area-inset-top, 0px);
   --safe-bottom: env(safe-area-inset-bottom, 0px);
 }
@@ -63,12 +64,20 @@ body { display: flex; flex-direction: column; }
 
 .line-stroke { stroke-width: 7; stroke-linecap: round; stroke-linejoin: round; }
 .line-dashed { stroke-width: 5; stroke-dasharray: 2 10; }
+.line-commuter { stroke-width: 5; } /* commuter rail sits visually behind subway */
 
 .station-hit { fill: transparent; }
 .station-dot { fill: #0a0e14; stroke: #cfd8e3; stroke-width: 2.5; }
 .station-transfer { fill: #fff; stroke: #0a0e14; stroke-width: 2.5; r: 7; }
+.station-cr .station-dot { r: 3.5; stroke: var(--commuter); stroke-width: 2; }
 .station.is-active .station-dot { fill: #fff; stroke: #35d07f; stroke-width: 3.5; }
 .station { cursor: pointer; }
+
+/* --- Layer toggle (subway / cr / both) ---
+   Elements are tagged only-sub / only-cr; the active mode class on the <svg>
+   hides whichever layer is off. mode-both shows everything. */
+.map.mode-subway .only-cr { display: none; }
+.map.mode-cr .only-sub { display: none; }
 
 .label {
   fill: var(--text-dim); font-size: 11px; font-weight: 600;
@@ -79,13 +88,29 @@ body { display: flex; flex-direction: column; }
 .label--minor { display: none; }
 .map.is-zoomed .label--minor { display: block; }
 
-/* --- Trains --- */
+/* --- Trains (forward-pointing triangles) --- */
 .train { cursor: pointer; }
-.train-halo { fill: rgba(10,14,20,.55); }
-.train-dot { stroke: #fff; stroke-width: 1.6; }
-.train-nub { opacity: .9; }
-.train.is-active .train-dot { stroke: #35d07f; stroke-width: 2.6; }
-.train.is-active .train-halo { fill: rgba(53,208,127,.25); }
+.train-halo { fill: rgba(10,14,20,.6); }
+.train-body { stroke: #fff; stroke-width: 1.5; stroke-linejoin: round; }
+.train.is-active .train-body { stroke: #35d07f; stroke-width: 2.4; }
+.train.is-active .train-halo { fill: rgba(53,208,127,.3); }
+
+/* --- Layer toggle (segmented pill under the top bar) --- */
+.layer-toggle {
+  position: absolute; top: calc(var(--safe-top) + 52px); left: 50%;
+  transform: translateX(-50%); z-index: 16;
+  display: flex; gap: 2px; padding: 3px;
+  background: rgba(20,27,38,.92); backdrop-filter: blur(8px);
+  border: 1px solid var(--line); border-radius: 999px;
+  box-shadow: 0 3px 12px rgba(0,0,0,.45);
+}
+.lt-btn {
+  border: none; background: transparent; color: var(--text-dim);
+  font-family: inherit; font-size: 12.5px; font-weight: 700;
+  padding: 6px 15px; border-radius: 999px; cursor: pointer;
+  transition: background .15s, color .15s;
+}
+.lt-btn.is-active { background: var(--text); color: var(--bg); }
 
 /* --- Floating controls --- */
 .fab {

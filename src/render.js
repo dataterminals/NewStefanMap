@@ -1,5 +1,5 @@
 // Builds the static SVG diagram and owns pan/zoom (via viewBox manipulation).
-import { STATIONS, LINES, TRANSFERS, COLORS } from './data.js';
+import { STATIONS, LINES, TRANSFERS, COLORS, STATION_LAYERS, layerClass } from './data.js';
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
 const el = (name, attrs = {}) => {
@@ -9,18 +9,40 @@ const el = (name, attrs = {}) => {
 };
 
 export class MapView {
-  constructor(container) {
+  constructor(container, mode = 'subway') {
     this.container = container;
-    this._bounds = this._computeBounds();
+    this.mode = mode;
+    this._fitted = false;
+    this._bounds = this._computeBounds(mode);
     this._build();
     this._initViewBox();
     this._bindGestures();
+    // The container is often still 0-height at construction (layout not settled),
+    // which would collapse the viewBox. Observe it: fit once it has a real size,
+    // then just track aspect on later resizes so the user's zoom is preserved.
+    const ro = new ResizeObserver(() => {
+      if (this.container.getBoundingClientRect().height < 1) return;
+      if (!this._fitted) this._fitCentered(); else this._applyViewBox();
+    });
+    ro.observe(this.container);
     window.addEventListener('resize', () => this._applyViewBox());
   }
 
-  _computeBounds() {
-    const xs = Object.values(STATIONS).map((s) => s.x);
-    const ys = Object.values(STATIONS).map((s) => s.y);
+  // Ids of stations visible in a given layer mode.
+  _visibleStationIds(mode) {
+    if (mode === 'both') return Object.keys(STATIONS);
+    return Object.keys(STATIONS).filter((id) => {
+      const l = STATION_LAYERS[id];
+      return l && l.has(mode);
+    });
+  }
+
+  // Bounds fit only the stations shown in the active layer mode, so toggling
+  // reframes to just that network (subway is tight; both zooms out for CR).
+  _computeBounds(mode = this.mode) {
+    const ids = this._visibleStationIds(mode);
+    const xs = ids.map((id) => STATIONS[id].x);
+    const ys = ids.map((id) => STATIONS[id].y);
     const padX = 135, padY = 80; // room for terminus labels at the edges
     return {
       minX: Math.min(...xs) - padX, minY: Math.min(...ys) - padY,
@@ -31,7 +53,7 @@ export class MapView {
   _build() {
     const b = this._bounds;
     const svg = el('svg', {
-      class: 'map',
+      class: `map mode-${this.mode}`,
       xmlns: SVG_NS,
       preserveAspectRatio: 'xMidYMid meet',
     });
@@ -43,16 +65,25 @@ export class MapView {
     const gLabels = el('g', { class: 'labels' });
     const gTrains = el('g', { class: 'trains' });
 
-    // Line strokes — each path drawn as a rounded polyline.
+    // Line strokes — each path drawn as a rounded polyline. Missing station ids
+    // (should never happen, but keeps a bad generated path from crashing the
+    // whole map) are skipped with a warning.
     for (const line of LINES) {
+      const layerCls = line.layer === 'cr' ? 'only-cr' : 'only-sub';
       for (const path of line.paths) {
-        const d = path.map((id, i) => {
+        const pts = path.filter((id) => {
+          if (STATIONS[id]) return true;
+          console.warn(`[T Map] line ${line.id}: unknown station ${id}`);
+          return false;
+        });
+        if (pts.length < 2) continue;
+        const d = pts.map((id, i) => {
           const st = STATIONS[id];
           return `${i === 0 ? 'M' : 'L'}${st.x} ${st.y}`;
         }).join(' ');
         gLines.appendChild(el('path', {
           d,
-          class: `line-stroke line-${line.color}${line.dashed ? ' line-dashed' : ''}`,
+          class: `line-stroke line-${line.color} ${layerCls}${line.dashed ? ' line-dashed' : ''}`,
           fill: 'none',
           stroke: COLORS[line.color],
         }));
@@ -65,8 +96,10 @@ export class MapView {
     this.stationEls = {};
     for (const st of Object.values(STATIONS)) {
       const isTransfer = (TRANSFERS[st.id] || 0) >= 2;
-      const g = el('g', { class: 'station', 'data-id': st.id, tabindex: '0',
-        role: 'button', 'aria-label': st.name });
+      const lc = layerClass(STATION_LAYERS[st.id]);
+      const crOnly = lc === 'only-cr';
+      const g = el('g', { class: `station${lc ? ' ' + lc : ''}${crOnly ? ' station-cr' : ''}`,
+        'data-id': st.id, tabindex: '0', role: 'button', 'aria-label': st.name });
       // Generous invisible hit target for touch.
       g.appendChild(el('circle', { cx: st.x, cy: st.y, r: 16, class: 'station-hit' }));
       g.appendChild(el('circle', {
@@ -77,6 +110,7 @@ export class MapView {
       this.stationEls[st.id] = g;
 
       const label = this._makeLabel(st, majors.has(st.id));
+      if (lc) label.classList.add(lc);
       gLabels.appendChild(label);
     }
 
@@ -186,6 +220,7 @@ export class MapView {
   // deliberate than the content clinging to the top edge).
   _fitCentered() {
     const rect = this.container.getBoundingClientRect();
+    if (rect.height >= 1) this._fitted = true;
     const aspect = rect.height / Math.max(rect.width, 1);
     this.vb.w = this.content.w;
     this.vb.h = this.vb.w * aspect;
@@ -206,6 +241,17 @@ export class MapView {
   }
 
   _fit() { this._fitCentered(); }
+
+  // Switch layer mode: swap the CSS mode class (drives show/hide) and reframe
+  // the viewport to the newly-visible network.
+  setMode(mode) {
+    if (mode === this.mode) return;
+    this.mode = mode;
+    this.svg.classList.remove('mode-subway', 'mode-cr', 'mode-both');
+    this.svg.classList.add(`mode-${mode}`);
+    this._bounds = this._computeBounds(mode);
+    this._initViewBox();
+  }
 
   screenToSvg(clientX, clientY) {
     const rect = this.container.getBoundingClientRect();

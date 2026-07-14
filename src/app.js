@@ -1,5 +1,5 @@
 // App orchestration: live polling, train animation, and touch interactions.
-import { STATIONS, COLORS, ROUTE_COLOR, TRACKED_ROUTES, LINE_META, LINES } from './data.js';
+import { STATIONS, COLORS, ROUTE_COLOR, ROUTE_LAYER, TRACKED_ROUTES, ROUTES_FOR, LINE_META, LINES } from './data.js';
 import { MapView } from './render.js';
 import { MbtaApi } from './api.js';
 
@@ -44,13 +44,21 @@ class TrainLayer {
       const pos = this._place(v);
       if (!pos) continue;
       let rec = this.trains.get(v.id);
+      if (rec && rec.data && rec.data.routeId !== v.routeId) {
+        // Same id, different route → different colour/layer. Rebuild the marker
+        // so it doesn't keep its old look. (Only the mock reuses ids across
+        // layers; real vehicle ids are unique, so this is a no-op live.)
+        rec.el.remove();
+        this.trains.delete(v.id);
+        rec = null;
+      }
       if (!rec) {
         rec = this._create(v, pos);
         this.trains.set(v.id, rec);
       }
       rec.data = v;
       if (v.status === 'STOPPED_AT') rec.lastStationId = v.stationId;
-      this._retarget(rec, pos, v.bearing);
+      this._retarget(rec, pos);
     }
     // Remove trains that dropped out of the feed.
     for (const [id, rec] of this.trains) {
@@ -63,28 +71,40 @@ class TrainLayer {
     const g = document.createElementNS(SVG_NS, 'g');
     g.setAttribute('class', `train train-${ROUTE_COLOR[v.routeId] || 'red'}`);
     g.dataset.id = v.id;
-    const halo = document.createElementNS(SVG_NS, 'circle');
-    halo.setAttribute('r', '9'); halo.setAttribute('class', 'train-halo');
-    const dot = document.createElementNS(SVG_NS, 'circle');
-    dot.setAttribute('r', '6'); dot.setAttribute('class', 'train-dot');
-    dot.setAttribute('fill', COLORS[ROUTE_COLOR[v.routeId] || 'red']);
-    const nub = document.createElementNS(SVG_NS, 'path');
-    nub.setAttribute('class', 'train-nub');
-    nub.setAttribute('d', 'M0,-11 L3,-6 L-3,-6 Z');
-    nub.setAttribute('fill', COLORS[ROUTE_COLOR[v.routeId] || 'red']);
-    g.appendChild(halo); g.appendChild(nub); g.appendChild(dot);
+    // A forward-pointing triangle (rotated to the train's heading) reads far
+    // more clearly against the line strokes than a dot, and shows direction on
+    // its own. A slightly larger dark triangle sits behind as a halo so the
+    // marker separates from the coloured line it rides on.
+    const color = COLORS[ROUTE_COLOR[v.routeId] || 'red'];
+    const halo = document.createElementNS(SVG_NS, 'path');
+    halo.setAttribute('class', 'train-halo');
+    halo.setAttribute('d', 'M0,-13 L10.5,8.5 L-10.5,8.5 Z');
+    const body = document.createElementNS(SVG_NS, 'path');
+    body.setAttribute('class', 'train-body');
+    body.setAttribute('d', 'M0,-10 L8,7 L-8,7 Z');
+    body.setAttribute('fill', color);
+    // Tag with its layer so the CSS mode class hides it when that layer is off.
+    g.classList.add(ROUTE_LAYER[v.routeId] === 'cr' ? 'only-cr' : 'only-sub');
+    g.appendChild(halo); g.appendChild(body);
     this.g.appendChild(g);
     return { el: g, cur: { ...pos }, from: { ...pos }, to: { ...pos },
       t0: 0, dur: 0, bearing: v.bearing, lastStationId: v.stationId };
   }
 
-  _retarget(rec, pos, bearing) {
+  _retarget(rec, pos) {
     if (pos.x === rec.to.x && pos.y === rec.to.y) return;
     rec.from = { ...rec.cur };
     rec.to = { ...pos };
     rec.t0 = performance.now();
     rec.dur = 1100;
-    if (typeof bearing === 'number') rec.bearing = bearing;
+    // Point the triangle the way the dot is visibly travelling: the on-screen
+    // vector from where it is now to where it's heading. We use this actual
+    // motion rather than the API's real-world bearing because the schematic is
+    // distorted, so a compass heading wouldn't line up with the movement.
+    // Compass angle (0 = up, clockwise); SVG y grows downward. Keep the last
+    // heading if it didn't actually move.
+    const dx = rec.to.x - rec.from.x, dy = rec.to.y - rec.from.y;
+    if (dx || dy) rec.bearing = Math.atan2(dx, -dy) * 180 / Math.PI;
   }
 
   _render(rec) {
@@ -125,7 +145,9 @@ class TrainLayer {
 class App {
   constructor() {
     this.api = new MbtaApi(localStorage.getItem('mbta_api_key') || '');
-    this.map = new MapView($('#map'));
+    this.mode = localStorage.getItem('tmap_mode') || 'subway';
+    if (!ROUTES_FOR[this.mode]) this.mode = 'subway';
+    this.map = new MapView($('#map'), this.mode);
     this.trains = new TrainLayer(this.map.gTrains, (id) => this.showTrain(id));
     this.lastUpdated = 0;
     this._pollTimer = null;
@@ -133,9 +155,29 @@ class App {
     this._sheetTimer = null;
     this._bindUI();
     this._buildLegend();
+    this._syncLayerToggle();
     this._startClock();
     if (MOCK) this._startMock(); else { this.startPolling(); this._auditData(); }
     this._registerSW();
+  }
+
+  // Switch layer: subway | cr | both. Reframes the map, swaps the legend, and
+  // repoints polling (or the mock) at just that layer's routes.
+  setMode(mode) {
+    if (mode === this.mode || !ROUTES_FOR[mode]) return;
+    this.mode = mode;
+    localStorage.setItem('tmap_mode', mode);
+    this.map.setMode(mode);
+    this._buildLegend();
+    this._syncLayerToggle();
+    this.closeSheet();
+    if (MOCK) this._restartMock();
+    else this.startPolling();
+  }
+
+  _syncLayerToggle() {
+    for (const b of document.querySelectorAll('#layer-toggle [data-mode]'))
+      b.classList.toggle('is-active', b.dataset.mode === this.mode);
   }
 
   // Dev integrity check: flag any schematic station id the live API rejects.
@@ -169,6 +211,10 @@ class App {
       if (st) { this.showStation(st.dataset.id); return; }
       this.closeSheet();
     });
+    $('#layer-toggle').addEventListener('click', (e) => {
+      const btn = e.target.closest('[data-mode]');
+      if (btn) this.setMode(btn.dataset.mode);
+    });
     $('#recenter').addEventListener('click', () => this.map.resetFit());
     $('#refresh').addEventListener('click', () => this.poll(true));
     $('#settings-btn').addEventListener('click', () => this._openSettings());
@@ -181,7 +227,9 @@ class App {
 
   _buildLegend() {
     const wrap = $('#legend');
+    wrap.innerHTML = '';
     for (const m of LINE_META) {
+      if (this.mode !== 'both' && m.layer !== this.mode) continue;
       const item = document.createElement('span');
       item.className = 'legend-item';
       item.innerHTML = `<i style="background:${m.color}"></i>${m.label.replace(' Line', '')}`;
@@ -208,7 +256,7 @@ class App {
     this._abort = new AbortController();
     this._setStatus('loading');
     try {
-      const vehicles = await this.api.vehicles(TRACKED_ROUTES, this._abort.signal);
+      const vehicles = await this.api.vehicles(ROUTES_FOR[this.mode], this._abort.signal);
       this.trains.update(vehicles);
       this.lastUpdated = Date.now();
       this._setStatus('live', vehicles.length);
@@ -364,16 +412,21 @@ class App {
 
   // --- Mock mode (offline visual testing) ---------------------------------
   _startMock() {
-    const routes = TRACKED_ROUTES;
-    const state = mockVehicles(routes);
+    this._mockState = mockVehicles(ROUTES_FOR[this.mode]);
     const tick = () => {
-      mockStep(state);
-      this.trains.update(state.vehicles);
+      mockStep(this._mockState);
+      this.trains.update(this._mockState.vehicles);
       this.lastUpdated = Date.now();
-      this._setStatus('live', state.vehicles.length);
+      this._setStatus('live', this._mockState.vehicles.length);
     };
+    this._mockTick = tick;
     tick();
-    setInterval(tick, 2500);
+    if (!this._mockTimer) this._mockTimer = setInterval(() => this._mockTick(), 2500);
+  }
+  // Re-seed walkers for the newly-active layer; stale trains drop on next tick.
+  _restartMock() {
+    this._mockState = mockVehicles(ROUTES_FOR[this.mode]);
+    this._mockTick();
   }
 }
 
@@ -382,6 +435,7 @@ function routeShort(routeId) {
   if (!routeId) return '';
   if (routeId.startsWith('Green')) return routeId.split('-')[1] || 'G';
   if (routeId === 'Mattapan') return 'M';
+  if (routeId.startsWith('CR-')) return 'CR';
   return routeId[0];
 }
 function fmtEta(seconds) {
@@ -399,12 +453,15 @@ function occText(o) {
 
 // --- Mock data generator (only used with ?mock) ---------------------------
 function mockVehicles(routes) {
-  return { routes, vehicles: [], seq: 0 };
+  return { routes: new Set(routes), vehicles: [], seq: 0 };
 }
 function mockStep(state) {
-  // Walk a handful of trains along real station sequences for visual testing.
-  const paths = LINES.flatMap((l) => l.paths.map((p) => ({ route: l.routes[0], p })));
-  if (!paths.length) return;
+  // Walk a handful of trains along real station sequences for visual testing,
+  // restricted to the lines whose routes are active in the current layer.
+  const paths = LINES
+    .filter((l) => l.routes.some((r) => state.routes.has(r)))
+    .flatMap((l) => l.paths.map((p) => ({ route: l.routes[0], p })));
+  if (!paths.length) { state.vehicles = []; return; }
   if (!state.walkers) {
     state.walkers = [];
     for (let i = 0; i < 40; i++) {

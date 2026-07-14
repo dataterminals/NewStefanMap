@@ -6,7 +6,9 @@ burden.
 
 It shows every Red, Orange, Blue, and Green line train — plus the Mattapan
 trolley — moving in real time on a clean schematic, with tap-for-arrivals at any
-station. Everything runs client-side; there is no backend and no build step.
+station. A layer toggle switches between the subway, the full commuter-rail
+network, or both overlaid. Everything runs client-side; there is no backend and
+no build step.
 
 ![Live T Map](docs/preview.png)
 
@@ -16,6 +18,10 @@ station. Everything runs client-side; there is no backend and no build step.
   animating station-to-station. One request per refresh places every train.
 - **Full schematic** of all four rapid-transit lines, the four Green Line
   branches (B/C/D/E), and the Mattapan trolley, drawn as crisp SVG.
+- **Layer toggle** — Subway / Rail / Both. The commuter-rail network (all 12
+  lines, ~140 stations) is projected onto the same schematic and anchored at the
+  stations it shares with the subway. Switching reframes the map to the active
+  layer and polls only that layer's trains. Your choice is remembered.
 - **Tap a station** → live arrival predictions grouped by destination.
 - **Tap a train** → destination, next stop, status, and crowding.
 - **Pinch-zoom & pan**, with a recenter button. Minor station labels reveal as
@@ -62,18 +68,40 @@ branch. Dots then tween smoothly to each new position.
 
 ## Data integrity
 
-Station geometry lives in `src/data.js`, keyed by MBTA GTFS parent-station ids
+Subway geometry lives in `src/data.js`, keyed by MBTA GTFS parent-station ids
 (`place-*`). On load (against the live API) the app validates every id and logs
 any mismatch to the console, so the schematic stays in sync if the MBTA renames
 or adds stations.
+
+## Commuter-rail geometry
+
+The commuter-rail half is generated, not hand-drawn — it has ~140 stations
+spanning ~60 miles. `scripts/gen-cr.py` pulls each line's real stop order and
+coordinates from the GTFS API, fits them onto the subway diagram with a
+least-squares similarity transform over every shared interchange (North/South
+Station, Back Bay, Ruggles, Porter, JFK, …), then compresses the long outer
+branches with a radial power law so they stay in frame and legible. Branch
+topology (Providence/Stoughton, Newburyport/Rockport, …) comes from real trip
+stop-sequences. The result is written to `src/cr-geometry.js` and imported by
+`data.js`. Regenerate with:
+
+```bash
+python scripts/gen-cr.py   # rewrites src/cr-geometry.js
+```
+
+Because the subway schematic is only loosely geographic, the two layers can't
+align perfectly everywhere; the commuter-rail lines are a schematic
+approximation that reads best when zoomed in.
 
 ## Project layout
 
 | File | Purpose |
 |------|---------|
-| `index.html` / `styles.css` | App shell and styling |
-| `src/data.js`   | Schematic geometry, station ids, line definitions |
+| `index.html` / `styles.css` | App shell, layer toggle, and styling |
+| `src/data.js`   | Subway geometry + line defs; merges in the CR layer |
+| `src/cr-geometry.js` | Generated commuter-rail stations + line paths |
+| `scripts/gen-cr.py`  | Regenerates `cr-geometry.js` from the GTFS API |
 | `src/api.js`    | MBTA v3 API client (vehicles, predictions, audit) |
-| `src/render.js` | SVG map construction + pan/zoom |
-| `src/app.js`    | Live polling, train animation, tap interactions |
+| `src/render.js` | SVG map construction, layer modes, pan/zoom |
+| `src/app.js`    | Live polling, train animation, tap + layer toggle |
 | `sw.js` / `manifest.webmanifest` | PWA offline shell + install metadata |

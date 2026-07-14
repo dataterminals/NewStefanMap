@@ -1,6 +1,6 @@
 // Offline app-shell cache. Live train data is always fetched from the network
 // and never cached (it must be real-time), but the app itself loads offline.
-const CACHE = 't-map-v1';
+const CACHE = 't-map-v2';
 const SHELL = [
   './',
   './index.html',
@@ -10,6 +10,7 @@ const SHELL = [
   './src/render.js',
   './src/api.js',
   './src/data.js',
+  './src/cr-geometry.js',
   './icons/icon.svg',
 ];
 
@@ -29,12 +30,17 @@ self.addEventListener('fetch', (e) => {
   // Never cache API calls — always go to network for live data.
   if (url.hostname.endsWith('mbta.com')) return;
   if (e.request.method !== 'GET') return;
-  // Cache-first for the app shell, falling back to network.
+  // Stale-while-revalidate: serve the cached shell instantly (offline-capable),
+  // but refresh it from the network in the background so edits/updates are
+  // picked up on the next load instead of being masked forever by the cache.
   e.respondWith(
-    caches.match(e.request).then((hit) => hit || fetch(e.request).then((res) => {
-      const copy = res.clone();
-      caches.open(CACHE).then((c) => c.put(e.request, copy)).catch(() => {});
-      return res;
-    }).catch(() => caches.match('./index.html')))
+    caches.match(e.request).then((hit) => {
+      const network = fetch(e.request).then((res) => {
+        const copy = res.clone();
+        caches.open(CACHE).then((c) => c.put(e.request, copy)).catch(() => {});
+        return res;
+      }).catch(() => hit || caches.match('./index.html'));
+      return hit || network;
+    })
   );
 });

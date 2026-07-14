@@ -112,11 +112,10 @@ body { display: flex; flex-direction: column; }
 
 /* --- Trains --- */
 .train { cursor: pointer; }
-.train-halo { fill: rgba(10,14,20,.55); }
-.train-dot { stroke: #fff; stroke-width: 1.6; }
-.train-nub { opacity: .9; }
-.train.is-active .train-dot { stroke: #35d07f; stroke-width: 2.6; }
-.train.is-active .train-halo { fill: rgba(53,208,127,.25); }
+.train-halo { fill: rgba(10,14,20,.6); }
+.train-body { stroke: #fff; stroke-width: 1.5; stroke-linejoin: round; }
+.train.is-active .train-body { stroke: #35d07f; stroke-width: 2.4; }
+.train.is-active .train-halo { fill: rgba(53,208,127,.3); }
 
 /* --- Floating controls --- */
 .fab {
@@ -966,13 +965,19 @@ class TrainLayer {
       const pos = this._place(v);
       if (!pos) continue;
       let rec = this.trains.get(v.id);
+      if (rec && rec.data && rec.data.routeId !== v.routeId) {
+        // Same id, different route → rebuild so it takes the new colour/layer.
+        rec.el.remove();
+        this.trains.delete(v.id);
+        rec = null;
+      }
       if (!rec) {
         rec = this._create(v, pos);
         this.trains.set(v.id, rec);
       }
       rec.data = v;
       if (v.status === 'STOPPED_AT') rec.lastStationId = v.stationId;
-      this._retarget(rec, pos, v.bearing);
+      this._retarget(rec, pos);
     }
     // Remove trains that dropped out of the feed.
     for (const [id, rec] of this.trains) {
@@ -985,28 +990,30 @@ class TrainLayer {
     const g = document.createElementNS(SVG_NS, 'g');
     g.setAttribute('class', `train train-${ROUTE_COLOR[v.routeId] || 'red'}`);
     g.dataset.id = v.id;
-    const halo = document.createElementNS(SVG_NS, 'circle');
-    halo.setAttribute('r', '9'); halo.setAttribute('class', 'train-halo');
-    const dot = document.createElementNS(SVG_NS, 'circle');
-    dot.setAttribute('r', '6'); dot.setAttribute('class', 'train-dot');
-    dot.setAttribute('fill', COLORS[ROUTE_COLOR[v.routeId] || 'red']);
-    const nub = document.createElementNS(SVG_NS, 'path');
-    nub.setAttribute('class', 'train-nub');
-    nub.setAttribute('d', 'M0,-11 L3,-6 L-3,-6 Z');
-    nub.setAttribute('fill', COLORS[ROUTE_COLOR[v.routeId] || 'red']);
-    g.appendChild(halo); g.appendChild(nub); g.appendChild(dot);
+    const color = COLORS[ROUTE_COLOR[v.routeId] || 'red'];
+    const halo = document.createElementNS(SVG_NS, 'path');
+    halo.setAttribute('class', 'train-halo');
+    halo.setAttribute('d', 'M0,-13 L10.5,8.5 L-10.5,8.5 Z');
+    const body = document.createElementNS(SVG_NS, 'path');
+    body.setAttribute('class', 'train-body');
+    body.setAttribute('d', 'M0,-10 L8,7 L-8,7 Z');
+    body.setAttribute('fill', color);
+    g.appendChild(halo); g.appendChild(body);
     this.g.appendChild(g);
     return { el: g, cur: { ...pos }, from: { ...pos }, to: { ...pos },
       t0: 0, dur: 0, bearing: v.bearing, lastStationId: v.stationId };
   }
 
-  _retarget(rec, pos, bearing) {
+  _retarget(rec, pos) {
     if (pos.x === rec.to.x && pos.y === rec.to.y) return;
     rec.from = { ...rec.cur };
     rec.to = { ...pos };
     rec.t0 = performance.now();
     rec.dur = 1100;
-    if (typeof bearing === 'number') rec.bearing = bearing;
+    // Face the direction of visible travel (on-screen vector from here to the
+    // target), not the API's real-world bearing — the schematic is distorted.
+    const dx = rec.to.x - rec.from.x, dy = rec.to.y - rec.from.y;
+    if (dx || dy) rec.bearing = Math.atan2(dx, -dy) * 180 / Math.PI;
   }
 
   _render(rec) {

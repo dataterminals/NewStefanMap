@@ -9,12 +9,18 @@
 // look them up here, so these ids must match the API. A dev-time self-check
 // (see api.js `auditStations`) flags any id the live API doesn't recognise.
 
+// The commuter-rail half of the network (stations + line paths) is generated
+// from the live GTFS by scripts/gen-cr.py, projected into this same coordinate
+// space, and merged below — so everything downstream stays layer-agnostic.
+import { CR_STATIONS, CR_LINES, CR_ROUTES } from './cr-geometry.js';
+
 export const COLORS = {
   red: '#DA291C',
   orange: '#ED8B00',
   blue: '#003DA5',
   green: '#00843D',
   silver: '#7C878E',
+  commuter: '#C264B0', // MBTA commuter-rail purple (#80276C), brightened for dark bg
 };
 
 // Which API route ids feed each drawn line. Used to bucket live vehicles.
@@ -28,6 +34,16 @@ export const ROUTE_COLOR = {
   'Green-D': 'green',
   'Green-E': 'green',
 };
+for (const r of CR_ROUTES) ROUTE_COLOR[r] = 'commuter';
+
+// Which drawn layer each API route belongs to, and the route ids we poll per
+// layer. Kept split so we only ask the API for the trains a layer needs.
+export const SUBWAY_ROUTES = ['Red', 'Mattapan', 'Orange', 'Blue', 'Green-B', 'Green-C', 'Green-D', 'Green-E'];
+export const CR_ROUTE_IDS = CR_ROUTES;
+export const ROUTE_LAYER = {};
+for (const r of SUBWAY_ROUTES) ROUTE_LAYER[r] = 'subway';
+for (const r of CR_ROUTES) ROUTE_LAYER[r] = 'cr';
+export const ROUTES_FOR = { subway: SUBWAY_ROUTES, cr: CR_ROUTE_IDS, both: [...SUBWAY_ROUTES, ...CR_ROUTE_IDS] };
 
 // --- Stations -------------------------------------------------------------
 // s(id, name, x, y). Kept terse so the whole network is scannable.
@@ -179,6 +195,13 @@ s('place-chill', 'Chestnut Hill Avenue', 86, 595);
 s('place-sougr', 'South Street', 73, 571);
 s('place-lake',  'Boston College', 60, 548);
 
+// Merge in the generated commuter-rail stations. Shared interchanges (North
+// Station, Back Bay, …) are omitted from CR_STATIONS, so they keep the subway
+// coords defined above and the two layers meet exactly there.
+for (const [id, st] of Object.entries(CR_STATIONS)) {
+  if (!S[id]) S[id] = { id, name: st.name, x: st.x, y: st.y };
+}
+
 export const STATIONS = S;
 
 // --- Lines ----------------------------------------------------------------
@@ -198,7 +221,7 @@ const GREEN_NORTH_E = ['place-mdftf','place-balsq','place-mgngl','place-gilmn','
 const GREEN_NORTH_D = ['place-unsqu','place-lech','place-spmnl','place-north'];
 const GREEN_BCD = ['place-coecl','place-hymnl','place-kencl'];
 
-export const LINES = [
+const SUBWAY_LINE_DEFS = [
   {
     id: 'red', color: 'red', routes: ['Red'],
     paths: [
@@ -261,18 +284,37 @@ export const LINES = [
   },
 ];
 
-// Human labels for the legend / route badges.
-export const LINE_META = [
-  { key: 'red', label: 'Red Line', color: COLORS.red },
-  { key: 'orange', label: 'Orange Line', color: COLORS.orange },
-  { key: 'green', label: 'Green Line', color: COLORS.green },
-  { key: 'blue', label: 'Blue Line', color: COLORS.blue },
+// Generated commuter-rail lines, adapted to the same shape as the subway lines.
+const CR_LINE_DEFS = CR_LINES.map((l) => ({
+  id: l.id, color: 'commuter', layer: 'cr', routes: [l.route],
+  name: l.name, paths: l.paths,
+}));
+
+// The full draw list. Commuter rail is listed first so it renders *beneath* the
+// denser, higher-priority subway. Each line carries the layer it belongs to.
+export const LINES = [
+  ...CR_LINE_DEFS,
+  ...SUBWAY_LINE_DEFS.map((l) => ({ ...l, layer: 'subway' })),
 ];
 
-// Derived: how many distinct colours touch each station (>=2 => transfer).
+// Human labels for the legend / route badges, tagged by layer.
+export const LINE_META = [
+  { key: 'red', label: 'Red Line', color: COLORS.red, layer: 'subway' },
+  { key: 'orange', label: 'Orange Line', color: COLORS.orange, layer: 'subway' },
+  { key: 'green', label: 'Green Line', color: COLORS.green, layer: 'subway' },
+  { key: 'blue', label: 'Blue Line', color: COLORS.blue, layer: 'subway' },
+  { key: 'commuter', label: 'Commuter Rail', color: COLORS.commuter, layer: 'cr' },
+];
+
+// Derived: how many distinct *subway* colours touch each station (>=2 =>
+// transfer, drawn as a larger interchange dot). Commuter rail is deliberately
+// excluded so the subway-only view looks exactly as it did before the CR layer
+// existed — a station served only by a (possibly hidden) CR line shouldn't
+// suddenly render as a transfer.
 export const TRANSFERS = (() => {
   const byStation = {};
   for (const line of LINES) {
+    if (line.layer === 'cr') continue;
     for (const path of line.paths) {
       for (const id of path) {
         (byStation[id] ||= new Set()).add(line.color);
@@ -284,5 +326,26 @@ export const TRANSFERS = (() => {
   return out;
 })();
 
-// All API route ids we track for live vehicles.
-export const TRACKED_ROUTES = ['Red','Mattapan','Orange','Blue','Green-B','Green-C','Green-D','Green-E'];
+// Which layer(s) each station belongs to, derived from the lines that touch it.
+// Drives per-station show/hide when toggling layers: a station shown only in
+// one layer is tagged 'only-sub' / 'only-cr'; shared interchanges get neither
+// and are always visible. Same idea for each line stroke (see LINE_LAYER_CLASS).
+export const STATION_LAYERS = (() => {
+  const m = {};
+  for (const line of LINES) {
+    for (const path of line.paths) {
+      for (const id of path) (m[id] ||= new Set()).add(line.layer);
+    }
+  }
+  return m;
+})();
+
+// '' (shared, always shown) | 'only-sub' | 'only-cr'. Undefined layers => shared.
+export function layerClass(layers) {
+  if (!layers || layers.size !== 1) return '';
+  return layers.has('cr') ? 'only-cr' : 'only-sub';
+}
+
+// Route ids validated by the dev-time station audit (subway only — CR ids are
+// generated straight from the API, so they're valid by construction).
+export const TRACKED_ROUTES = SUBWAY_ROUTES;

@@ -153,9 +153,9 @@ python scripts/gen-basemap.py     # rewrites src/basemap.js (responses cached)
 python scripts/check-basemap.py   # topological sanity: crossings + dry checks
 ```
 
-Two known soft spots at current tuning (see check-basemap.py): the Green
-Science Park crossing sliver and a river lick near Harvard — cosmetic, pending
-visual pin-tuning.
+Three known soft spots at current tuning (6/9 in check-basemap.py): the Blue
+Line's harbor crossing, the Common's edge against Park St–Boylston, and a
+river lick near Harvard. All cosmetic, pending visual pin-tuning.
 
 Basemap data © [OpenStreetMap](https://www.openstreetmap.org/copyright)
 contributors (ODbL). The app displays the required attribution whenever the

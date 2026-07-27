@@ -50,13 +50,16 @@ MIN_PARK_KM2 = 0.06
 VIRTUAL_CONTROLS = [
     # (real point, schematic point, weight). Weight >1 because one pin must
     # out-pull the several stations blended within the softening radius.
-    # Mid-Longfellow bridge -> midpoint of Kendall-Charles/MGH: the Red Line
-    # visibly crosses the Charles on this segment.
-    ((42.3613, -71.0786), (381, 591), 10.0),
-    # The river's Harvard bend comes within ~400 m of Harvard station; nudge it
+    # One pin per real-world water crossing the warp must honour: mid-crossing
+    # geography -> midpoint of the schematic segment that crosses there.
+    ((42.3613, -71.0786), (381, 591), 10.0),   # Longfellow: Red, Kendall-Charles/MGH
+    ((42.3665, -71.0646), (528, 613), 8.0),    # dam: Green, Science Park-North Station
+    ((42.3645, -71.0454), (728, 720), 8.0),    # harbor tunnel: Blue, Aquarium-Maverick
+    ((42.3480, -71.0565), (663, 900), 8.0),    # Fort Point Channel: Red, South Sta-Broadway
+    # The river's Harvard bend comes within ~400 m of Harvard station; hold it
     # southwest of the Harvard-Central segment so the Red Line stays dry there,
     # as it does in reality.
-    ((42.3692, -71.1210), (266, 423), 6.0),
+    ((42.3692, -71.1210), (266, 423), 10.0),
 ]
 SIMPLIFY_M = {"ocean": 30.0, "water": 25.0, "park": 40.0, "runway": 10.0}
 
@@ -183,6 +186,21 @@ def ring_area_km2(pts):
     for i in range(len(pts) - 1):
         a += pts[i][0] * pts[i + 1][1] - pts[i + 1][0] * pts[i][1]
     return abs(a) / 2 / 1e6
+
+
+def densify(pts, max_seg=300.0):
+    """Insert points so no edge exceeds max_seg metres. The warp only moves
+    vertices — a kilometres-long simplified edge would render as a straight
+    chord slashing across curved warp-space (the harbor came out as angular
+    shards). Densified edges bend with the field."""
+    out = [pts[0]]
+    for a, b in zip(pts, pts[1:]):
+        d = math.hypot(b[0] - a[0], b[1] - a[1])
+        for k in range(1, int(d // max_seg) + 1):
+            t = k * max_seg / d
+            out.append((a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t))
+        out.append(b)
+    return out
 
 
 def simplify(pts, tol):
@@ -558,7 +576,7 @@ def main():
     def path_of(rings, closed=True):
         ds = []
         for r in rings:
-            pts = [warp(x, y) for x, y in r]
+            pts = [warp(x, y) for x, y in densify(r)]
             d = "M" + " L".join(f"{x:.1f} {y:.1f}" for x, y in pts)
             d += " Z" if closed else ""
             if d not in emitted:

@@ -74,6 +74,14 @@ asymptotically toward the platform rather than freezing), and any disagreement
 between model and reality is applied as a correction that fades out over a
 second rather than a visible jump.
 
+Each refresh also *reconciles* the in-flight model instead of resetting it:
+the event-timestamped flip to `INCOMING_AT` retimes the segment clock through
+that checkpoint, and a train still `IN_TRANSIT_TO` after the model thinks it
+should be arriving gets its clock stretched — corrections surface as smooth
+speed changes (a late train decelerates; it never snaps backward). Every
+reconciliation is logged to a ring buffer (`app.trains.corrections`, stats via
+`app.trains.correctionStats()`; append `?debug` for per-poll summaries).
+
 A train we haven't watched stop yet — right after opening the app, say — gets
 its segment *inferred* from route topology plus its direction of travel, so
 nearly every train is in motion from the first refresh. The app also compares

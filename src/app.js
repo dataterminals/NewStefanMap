@@ -66,6 +66,9 @@ function routeDefaultSecs(routeId) {
 }
 
 const MOCK = new URLSearchParams(location.search).has('mock');
+// ?debug logs a correction-stats summary to the console after each poll that
+// produced reconciliations — the raw ring buffer is app.trains.corrections.
+const DEBUG = new URLSearchParams(location.search).has('debug');
 
 // --- Train layer ----------------------------------------------------------
 // Positioning model. Each train has a *base* position: either a fixed anchor
@@ -91,15 +94,24 @@ const OVERDUE_TAU_INC = 30000; // ms — faster when the feed says it's close
 // Live pace learning: EWMA of (observed / median) per route, so today's slow
 // zones and congestion stretch the glides instead of stranding them at caps.
 const PACE_ALPHA = 0.15;
+const PACE_TRAIN_ALPHA = 0.35; // per-train factor adapts faster (fewer samples)
 const PACE_MIN = 0.75, PACE_MAX = 1.6;
+// Closed-loop correction: each refresh is compared against the in-flight model
+// and the *model clock* is retimed, so the error shows up as smooth speed
+// changes instead of a hop at every poll.
+const INC_P = 0.84;         // modeled progress at the moment a train turns INCOMING
+const BOUND_TRANSIT = 0.88; // still plain IN_TRANSIT => the model can't be past this
+const RETIME_MIN = 0.5, RETIME_MAX = 2.5; // seg-clock adjustment bounds vs base
 
 class TrainLayer {
-  constructor(gTrains, onTap, { timeScale = 1 } = {}) {
+  constructor(gTrains, onTap, { timeScale = 1, debug = false } = {}) {
     this.g = gTrains;
     this.onTap = onTap;
     this.timeScale = timeScale; // mock mode compresses time so glides are visible
+    this.debug = debug;
     this.trains = new Map(); // id -> rec (see _create)
-    this._pace = new Map();  // routeId -> EWMA pace factor (see _learnPace)
+    this._pace = new Map();  // routeId -> EWMA pace factor (see _paceSample)
+    this.corrections = [];   // ring buffer of model-vs-feed reconciliations
     this._animating = false;
     this._ensureGlowDefs();
   }
@@ -146,6 +158,11 @@ class TrainLayer {
       }
       rec.data = v;
       if (v.status === 'STOPPED_AT') {
+        if (rec.seg && rec.seg.toId === v.stationId) {
+          const arr = Date.parse(v.updatedAt || '') || Date.now();
+          this._logCorrection(rec, v, 'arrival', 1 - rec.seg.p,
+            (arr - (rec.seg.t0 + rec.seg.dur)) / 1000);
+        }
         this._learnPace(rec, v);
         this._setStatic(rec, station.x, station.y);
         rec.el.classList.add('is-dwelling'); // line-coloured glow pulse via CSS
@@ -162,6 +179,10 @@ class TrainLayer {
     // Remove trains that dropped out of the feed.
     for (const [id, rec] of this.trains) {
       if (!seen.has(id)) { rec.el.remove(); this.trains.delete(id); }
+    }
+    if (this.debug && this.corrections.length !== this._lastLogN) {
+      this._lastLogN = this.corrections.length;
+      console.info('[T Map] corrections', this.correctionStats());
     }
     this._tick();
   }
@@ -190,11 +211,17 @@ class TrainLayer {
       this._setStatic(rec, lerp(from.x, station.x, frac), lerp(from.y, station.y, frac));
       return;
     }
-    if (!rec.seg || rec.seg.fromId !== fromId || rec.seg.toId !== v.stationId) {
+    if (rec.seg && rec.seg.fromId === fromId && rec.seg.toId === v.stationId) {
+      // Same segment, fresh feed data: reconcile the model with it.
+      this._reconcile(rec, v);
+      rec.segStatus = v.status;
+      return;
+    }
+    {
       const now = Date.now();
       const A = STATIONS[fromId];
       const baseDur = secs * 1000 * this.timeScale;
-      const dur = baseDur * this._paceFactor(v.routeId);
+      const dur = baseDur * this._paceFactor(rec, v.routeId);
       let t0, p0 = 0;
       if (est) {
         // Never watched it depart, so place it at a plausible point mid-segment
@@ -222,22 +249,98 @@ class TrainLayer {
     rec.segStatus = v.status;
   }
 
-  // How trains are actually clocking vs the baked medians, per route — slow
-  // zones, congestion, and weather all surface here. Uses only completions we
-  // event-timestamped at both ends (observed departure + arrival), so poll
-  // quantisation barely biases the sample.
+  // Closed-loop reconciliation: fresh feed data about the segment we're
+  // already gliding retunes the *model clock*, so error surfaces as smooth
+  // speed change rather than a per-poll hop. Two facts the feed can give us:
+  _reconcile(rec, v) {
+    const seg = rec.seg;
+    const now = Date.now();
+    const evt = Math.min(now, Math.max(Date.parse(v.updatedAt || '') || now, now - 20000));
+    const wasIncoming = rec.segStatus === 'INCOMING_AT';
+    if (v.status === 'INCOMING_AT' && !wasIncoming) {
+      // (1) The flip to INCOMING is an event-timestamped checkpoint: the train
+      // reached "nearly there" (~INC_P) at `evt`. Retime so the model passes
+      // through that point — an early train speeds up, a modeled-fast train
+      // effectively slows, and the eventual arrival residual shrinks.
+      this._retime(rec, v, 'incoming-sync', evt, INC_P);
+      if (!seg.est && seg.baseDur) {
+        // A mid-segment checkpoint is also a pace sample — doubles how fast
+        // the pace factors learn vs waiting for full completions.
+        const sample = (evt - seg.t0) / (INC_P * seg.baseDur);
+        if (sample > 0.3 && sample < 3) this._paceSample(rec, v.routeId, sample);
+      }
+    } else if (v.status === 'IN_TRANSIT_TO' && (now - seg.t0) / seg.dur > BOUND_TRANSIT) {
+      // (2) Still plain IN_TRANSIT while the model claims nearly-arrived: the
+      // train is slower than modeled. Stretch the clock — on screen this reads
+      // as deceleration, the honest version of "falling back", since a train
+      // never actually reverses.
+      this._retime(rec, v, 'stretch', now, BOUND_TRANSIT);
+    }
+  }
+
+  // Rescale the segment clock so modeled progress at `evt` equals `targetP`,
+  // bounded so one bad timestamp can't produce an absurd speed.
+  _retime(rec, v, kind, evt, targetP) {
+    const seg = rec.seg;
+    const before = (evt - seg.t0) / seg.dur;
+    const newDur = Math.max(seg.baseDur * RETIME_MIN,
+      Math.min(seg.baseDur * RETIME_MAX, (evt - seg.t0) / targetP));
+    if (Math.abs(newDur - seg.dur) < 1) return;
+    seg.dur = newDur;
+    this._logCorrection(rec, v, kind, targetP - before,
+      ((targetP - before) * seg.dur) / 1000);
+  }
+
+  // How trains are actually clocking vs the baked medians. Every sample feeds
+  // a per-route EWMA (shared context: slow zones, weather) and a faster
+  // per-train EWMA (this train's driver, this train's crowding); glide
+  // durations blend the two. Only event-timestamped observations qualify.
   _learnPace(rec, v) {
     const seg = rec.seg;
     if (!seg || seg.est || seg.toId !== v.stationId || !seg.baseDur) return;
     const arr = Date.parse(v.updatedAt || '') || Date.now();
     const actual = arr - seg.t0;
     if (actual < seg.baseDur * 0.4 || actual > seg.baseDur * 3) return; // junk guard
-    const sample = actual / seg.baseDur;
-    const cur = this._pace.get(v.routeId);
-    const next = cur === undefined ? sample : cur + PACE_ALPHA * (sample - cur);
-    this._pace.set(v.routeId, Math.max(PACE_MIN, Math.min(PACE_MAX, next)));
+    this._paceSample(rec, v.routeId, actual / seg.baseDur);
   }
-  _paceFactor(routeId) { return this._pace.get(routeId) ?? 1; }
+  _paceSample(rec, routeId, sample) {
+    const clamp = (x) => Math.max(PACE_MIN, Math.min(PACE_MAX, x));
+    const cur = this._pace.get(routeId);
+    this._pace.set(routeId,
+      clamp(cur === undefined ? sample : cur + PACE_ALPHA * (sample - cur)));
+    rec.pace = clamp(rec.pace === undefined ? sample
+      : rec.pace + PACE_TRAIN_ALPHA * (sample - rec.pace));
+  }
+  _paceFactor(rec, routeId) {
+    const route = this._pace.get(routeId) ?? 1;
+    return (route + (rec.pace ?? route)) / 2;
+  }
+
+  // Telemetry: every model-vs-feed reconciliation, ring-buffered. deltaP > 0
+  // means the feed was ahead of the model (the old "always jumps forward");
+  // negative stretches are the "running late" cases worth correlating with
+  // MBTA alerts someday.
+  _logCorrection(rec, v, kind, deltaP, deltaSec) {
+    const seg = rec.seg;
+    this.corrections.push({
+      t: Date.now(), id: v.id, route: v.routeId, kind,
+      seg: seg ? `${seg.fromId.slice(6)}>${seg.toId.slice(6)}` : null,
+      deltaP: +deltaP.toFixed(3), deltaSec: +deltaSec.toFixed(1),
+    });
+    if (this.corrections.length > 400) this.corrections.shift();
+  }
+  correctionStats() {
+    const by = {};
+    for (const e of this.corrections) {
+      const b = (by[e.kind] ||= { n: 0, sumAbsP: 0, forward: 0 });
+      b.n++; b.sumAbsP += Math.abs(e.deltaP); if (e.deltaP > 0) b.forward++;
+    }
+    for (const k in by) {
+      by[k].meanAbsP = +(by[k].sumAbsP / by[k].n).toFixed(3);
+      delete by[k].sumAbsP;
+    }
+    return { total: this.corrections.length, byKind: by };
+  }
 
   // Park the marker at a fixed point (dwell or checkpoint fallback).
   _setStatic(rec, x, y) {
@@ -380,7 +483,7 @@ class App {
     // Mock mode compresses glide time ~12× so segment glides are visible in a
     // short demo session; live mode runs them at real pace.
     this.trains = new TrainLayer(this.map.gTrains, (id) => this.showTrain(id),
-      { timeScale: MOCK ? 1 / 12 : 1 });
+      { timeScale: MOCK ? 1 / 12 : 1, debug: DEBUG });
     this.lastUpdated = 0;
     this._pollTimer = null;
     this._abort = null;

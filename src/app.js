@@ -8,6 +8,63 @@ const SVG_NS = 'http://www.w3.org/2000/svg';
 const $ = (sel) => document.querySelector(sel);
 const lerp = (a, b, t) => a + (b - a) * t;
 
+// --- Route topology helpers ------------------------------------------------
+// Subway route id -> its ordered station paths. Path arrays run in
+// direction_id 0 order (verified against the MBTA's canonical route patterns),
+// which lets us reason about where a train came from without having watched it.
+const ROUTE_PATHS = {};
+for (const line of LINES) {
+  if (line.layer !== 'subway') continue;
+  for (const r of line.routes) (ROUTE_PATHS[r] ??= []).push(...line.paths);
+}
+
+// The station an in-transit train must have come from: its target's path
+// neighbour opposite the direction of travel. Returns null when the answer
+// isn't unique (JFK/UMass northbound could be either Red branch) — we refuse
+// to guess rather than glide a train down the wrong branch.
+function inferPrev(routeId, targetId, directionId) {
+  if (directionId !== 0 && directionId !== 1) return null;
+  const found = new Set();
+  for (const path of ROUTE_PATHS[routeId] || []) {
+    const i = path.indexOf(targetId);
+    if (i < 0) continue;
+    let n = directionId === 0 ? path[i - 1] : path[i + 1];
+    // Terminal turnbacks announce the *next* trip's direction while still
+    // approaching the terminus. A terminus has exactly one approach track, so
+    // when the stated direction points off the end of the path, the sole
+    // neighbour is the only possible origin.
+    if (!n && (i === 0 || i === path.length - 1)) n = i === 0 ? path[1] : path[i - 1];
+    if (n) found.add(n);
+  }
+  return found.size === 1 ? found.values().next().value : null;
+}
+
+function adjacentOnRoute(routeId, a, b) {
+  for (const path of ROUTE_PATHS[routeId] || []) {
+    const i = path.indexOf(a);
+    if (i >= 0 && (path[i + 1] === b || path[i - 1] === b)) return true;
+  }
+  return false;
+}
+
+// Pacing for the few drawn-adjacent segments TransitMatters has no data for:
+// the route's median segment time, so those trains still move instead of
+// parking on a checkpoint.
+const ROUTE_DEFAULT_SECS = {};
+function routeDefaultSecs(routeId) {
+  if (routeId in ROUTE_DEFAULT_SECS) return ROUTE_DEFAULT_SECS[routeId];
+  const secs = [];
+  for (const path of ROUTE_PATHS[routeId] || []) {
+    for (let i = 0; i + 1 < path.length; i++) {
+      for (const k of [`${path[i]}>${path[i + 1]}`, `${path[i + 1]}>${path[i]}`]) {
+        if (TRAVEL_TIMES[k]) secs.push(TRAVEL_TIMES[k]);
+      }
+    }
+  }
+  secs.sort((a, b) => a - b);
+  return (ROUTE_DEFAULT_SECS[routeId] = secs.length ? secs[secs.length >> 1] : null);
+}
+
 const MOCK = new URLSearchParams(location.search).has('mock');
 
 // --- Train layer ----------------------------------------------------------
@@ -21,9 +78,20 @@ const MOCK = new URLSearchParams(location.search).has('mock');
 // decays to zero — so corrections read as a nudge, never a teleport.
 const OFFSET_MS = 900;       // how long a correction takes to fade out
 const CHASE_RATE = 1.8;      // 1/s — how fast shown progress approaches the model
-const CAP_TRANSIT = 0.90;    // glide parks here until the feed says INCOMING/STOPPED
+const CAP_TRANSIT = 0.90;    // model can't claim more than this until INCOMING/STOPPED
 const CAP_INCOMING = 0.97;
 const FLOOR_INCOMING = 0.80; // INCOMING_AT means "nearly there" — catch up if behind
+// Past its cap a train doesn't park: it crawls asymptotically toward LIMIT_*,
+// like easing the last metres into a platform. Honest arrival (1.0) still
+// requires a confirmed STOPPED_AT.
+const LIMIT_TRANSIT = 0.985;
+const LIMIT_INCOMING = 0.995;
+const OVERDUE_TAU = 75000;     // ms — crawl time-constant while merely overdue
+const OVERDUE_TAU_INC = 30000; // ms — faster when the feed says it's close
+// Live pace learning: EWMA of (observed / median) per route, so today's slow
+// zones and congestion stretch the glides instead of stranding them at caps.
+const PACE_ALPHA = 0.15;
+const PACE_MIN = 0.75, PACE_MAX = 1.6;
 
 class TrainLayer {
   constructor(gTrains, onTap, { timeScale = 1 } = {}) {
@@ -31,6 +99,7 @@ class TrainLayer {
     this.onTap = onTap;
     this.timeScale = timeScale; // mock mode compresses time so glides are visible
     this.trains = new Map(); // id -> rec (see _create)
+    this._pace = new Map();  // routeId -> EWMA pace factor (see _learnPace)
     this._animating = false;
   }
 
@@ -55,9 +124,12 @@ class TrainLayer {
       }
       rec.data = v;
       if (v.status === 'STOPPED_AT') {
+        this._learnPace(rec, v);
         this._setStatic(rec, station.x, station.y);
+        rec.el.classList.add('is-dwelling'); // slow breathe via CSS — honest idle
         rec.lastStationId = v.stationId;
       } else {
+        rec.el.classList.remove('is-dwelling');
         this._advance(rec, v, station);
       }
     }
@@ -68,33 +140,54 @@ class TrainLayer {
     this._tick();
   }
 
-  // In-transit handling: glide when we know the segment (a previous station and
-  // a baked travel time), else the static 45% / 82% checkpoint placement.
+  // In-transit handling. Preference order for the segment's origin station:
+  // (1) the station we actually watched this train stop at, when it's a sane
+  // neighbour of the target; (2) inferred from route topology + direction (the
+  // train was mid-segment when we first saw it, or we missed a stop). Only
+  // with no unique answer — branch-merge ambiguity, commuter rail — do we fall
+  // back to the static checkpoint placement.
   _advance(rec, v, station) {
     const prev = rec.lastStationId;
-    const secs = prev && prev !== v.stationId && STATIONS[prev]
-      ? TRAVEL_TIMES[`${prev}>${v.stationId}`] : null;
+    let fromId = null, est = false;
+    if (prev && prev !== v.stationId && STATIONS[prev] &&
+        (TRAVEL_TIMES[`${prev}>${v.stationId}`] || adjacentOnRoute(v.routeId, prev, v.stationId))) {
+      fromId = prev;
+    } else {
+      const inf = inferPrev(v.routeId, v.stationId, v.directionId);
+      if (inf && STATIONS[inf]) { fromId = inf; est = true; }
+    }
+    const secs = fromId
+      ? (TRAVEL_TIMES[`${fromId}>${v.stationId}`] || routeDefaultSecs(v.routeId)) : null;
     if (!secs) {
       const from = prev && STATIONS[prev] && prev !== v.stationId ? STATIONS[prev] : station;
       const frac = v.status === 'INCOMING_AT' ? 0.82 : 0.45;
       this._setStatic(rec, lerp(from.x, station.x, frac), lerp(from.y, station.y, frac));
       return;
     }
-    if (!rec.seg || rec.seg.fromId !== prev || rec.seg.toId !== v.stationId) {
-      // New segment. Anchor its clock to the vehicle's updated_at: on the poll
-      // where the status flipped, that is ≈ the actual departure time. Bounded
-      // to 20s in the past so a stale timestamp can't fast-forward the train.
+    if (!rec.seg || rec.seg.fromId !== fromId || rec.seg.toId !== v.stationId) {
       const now = Date.now();
-      const upd = Date.parse(v.updatedAt || '') || now;
-      const A = STATIONS[prev];
-      this._rebase(rec, A.x, A.y);
+      const A = STATIONS[fromId];
+      const baseDur = secs * 1000 * this.timeScale;
+      const dur = baseDur * this._paceFactor(v.routeId);
+      let t0, p0 = 0;
+      if (est) {
+        // Never watched it depart, so place it at a plausible point mid-segment
+        // (nearly there if the feed already says INCOMING) and glide onward;
+        // the offset fade absorbs the initial correction.
+        const frac = v.status === 'INCOMING_AT' ? 0.8 : 0.45;
+        t0 = now - frac * dur;
+        p0 = frac;
+      } else {
+        // Watched departure: anchor the clock to the vehicle's updated_at — on
+        // the poll where the status flipped, that is ≈ the actual departure
+        // time. Bounded to 20s back so a stale timestamp can't fast-forward it.
+        const upd = Date.parse(v.updatedAt || '') || now;
+        t0 = Math.min(now, Math.max(upd, now - 20000));
+      }
+      this._rebase(rec, lerp(A.x, station.x, p0), lerp(A.y, station.y, p0));
       rec.anchor = null;
-      rec.seg = {
-        fromId: prev, toId: v.stationId,
-        t0: Math.min(now, Math.max(upd, now - 20000)),
-        dur: secs * 1000 * this.timeScale,
-        p: 0, // shown progress; chases the model, never runs backwards
-      };
+      rec.seg = { fromId, toId: v.stationId, t0, dur, baseDur, est,
+        p: p0 }; // shown progress; chases the model, never runs backwards
       // Point along the segment. Screen-space, not the API's compass bearing:
       // the schematic is distorted, so a real-world heading wouldn't line up
       // with the on-screen motion. Compass angle (0 = up, cw); SVG y grows down.
@@ -102,6 +195,23 @@ class TrainLayer {
     }
     rec.segStatus = v.status;
   }
+
+  // How trains are actually clocking vs the baked medians, per route — slow
+  // zones, congestion, and weather all surface here. Uses only completions we
+  // event-timestamped at both ends (observed departure + arrival), so poll
+  // quantisation barely biases the sample.
+  _learnPace(rec, v) {
+    const seg = rec.seg;
+    if (!seg || seg.est || seg.toId !== v.stationId || !seg.baseDur) return;
+    const arr = Date.parse(v.updatedAt || '') || Date.now();
+    const actual = arr - seg.t0;
+    if (actual < seg.baseDur * 0.4 || actual > seg.baseDur * 3) return; // junk guard
+    const sample = actual / seg.baseDur;
+    const cur = this._pace.get(v.routeId);
+    const next = cur === undefined ? sample : cur + PACE_ALPHA * (sample - cur);
+    this._pace.set(v.routeId, Math.max(PACE_MIN, Math.min(PACE_MAX, next)));
+  }
+  _paceFactor(routeId) { return this._pace.get(routeId) ?? 1; }
 
   // Park the marker at a fixed point (dwell or checkpoint fallback).
   _setStatic(rec, x, y) {
@@ -169,11 +279,21 @@ class TrainLayer {
           active = true;
           const seg = rec.seg;
           const A = STATIONS[seg.fromId], B = STATIONS[seg.toId];
-          // Model progress from the wall clock, clamped by what the feed has
+          // Model progress from the wall clock, limited by what the feed has
           // confirmed; shown progress chases it so floor-jumps stay smooth.
-          let raw = (epoch - seg.t0) / seg.dur;
           const inc = rec.segStatus === 'INCOMING_AT';
-          raw = Math.max(0, Math.min(raw, inc ? CAP_INCOMING : CAP_TRANSIT));
+          const cap = inc ? CAP_INCOMING : CAP_TRANSIT;
+          const elapsed = epoch - seg.t0;
+          let raw = elapsed / seg.dur;
+          if (raw > cap) {
+            // Overdue for this status: crawl toward the limit instead of
+            // parking, so the icon never freezes mid-segment.
+            const limit = inc ? LIMIT_INCOMING : LIMIT_TRANSIT;
+            const tau = (inc ? OVERDUE_TAU_INC : OVERDUE_TAU) * this.timeScale;
+            const over = elapsed - cap * seg.dur;
+            raw = cap + (limit - cap) * (1 - Math.exp(-over / tau));
+          }
+          raw = Math.max(0, raw);
           if (inc && raw < FLOOR_INCOMING) raw = FLOOR_INCOMING;
           if (raw > seg.p) seg.p += (raw - seg.p) * (1 - Math.exp(-dt * CHASE_RATE));
           bx = lerp(A.x, B.x, seg.p);

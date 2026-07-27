@@ -68,11 +68,21 @@ correct branch.
 Between live updates, subway trains don't sit still: each in-transit train
 *glides* along its segment at that segment's typical pace, using median
 observed travel times baked into `src/traveltimes.js` (see below). The live
-feed stays the source of truth — a glide is capped short of the next station
-until the API confirms arrival, and any disagreement between the model and
-reality is applied as a small correction that fades out over a second rather
-than a visible jump. Segments without baked data (commuter rail, a train's
-first sighting) fall back to stepped checkpoint placement.
+feed stays the source of truth — a glide is held short of the next station
+until the API confirms arrival (a train running past its median *crawls*
+asymptotically toward the platform rather than freezing), and any disagreement
+between model and reality is applied as a correction that fades out over a
+second rather than a visible jump.
+
+A train we haven't watched stop yet — right after opening the app, say — gets
+its segment *inferred* from route topology plus its direction of travel, so
+nearly every train is in motion from the first refresh. The app also compares
+how trains are actually clocking each segment against the baked medians and
+stretches or shrinks each line's glide pacing to match (a clamped EWMA pace
+factor), so slow-zone days read honestly. Trains confirmed `STOPPED_AT` a
+platform idle with a slow breathing pulse — alive, not moving — and only
+genuinely unknowable segments (commuter rail, branch-merge ambiguities like
+JFK/UMass northbound) fall back to stepped checkpoint placement.
 
 ## Travel-time data (TransitMatters)
 

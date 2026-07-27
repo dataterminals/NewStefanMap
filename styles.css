@@ -92,6 +92,13 @@ body { display: flex; flex-direction: column; }
 .train { cursor: pointer; }
 .train-halo { fill: rgba(10,14,20,.6); }
 .train-body { stroke: #fff; stroke-width: 1.5; stroke-linejoin: round; }
+/* A train confirmed stopped at a platform idles with a slow breath — constant
+   feedback that the data is live, without pretending the train is moving. */
+.train.is-dwelling .train-body { animation: dwell-breathe 2.6s ease-in-out infinite; }
+@keyframes dwell-breathe { 0%, 100% { stroke-opacity: 1; } 50% { stroke-opacity: .3; } }
+@media (prefers-reduced-motion: reduce) {
+  .train.is-dwelling .train-body { animation: none; }
+}
 .train.is-active .train-body { stroke: #35d07f; stroke-width: 2.4; }
 .train.is-active .train-halo { fill: rgba(53,208,127,.3); }
 

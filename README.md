@@ -62,9 +62,34 @@ your browser's `localStorage` and sent only to the MBTA API.
 
 Each vehicle from the API reports the stop it's at / heading to and its status
 (`STOPPED_AT` / `INCOMING_AT` / `IN_TRANSIT_TO`). We resolve that stop to its
-parent station, then position the train dot at — or interpolated toward — that
-station's node, remembering where each train last was so it follows the correct
-branch. Dots then tween smoothly to each new position.
+parent station and remember where each train last was, so it follows the
+correct branch.
+
+Between live updates, subway trains don't sit still: each in-transit train
+*glides* along its segment at that segment's typical pace, using median
+observed travel times baked into `src/traveltimes.js` (see below). The live
+feed stays the source of truth — a glide is capped short of the next station
+until the API confirms arrival, and any disagreement between the model and
+reality is applied as a small correction that fades out over a second rather
+than a visible jump. Segments without baked data (commuter rail, a train's
+first sighting) fall back to stepped checkpoint placement.
+
+## Travel-time data (TransitMatters)
+
+The glide pacing comes from the [TransitMatters Data Dashboard](https://dashboard.transitmatters.org)
+— median observed station-to-station run times over recent weekdays, fetched
+**at build time** and committed as `src/traveltimes.js`. It is deliberately not
+fetched at runtime: their API is CORS-locked to their own dashboard, run times
+are stable week to week, and a static table puts zero load on a small
+nonprofit's infrastructure. Regenerate occasionally (slow zones shift):
+
+```bash
+python scripts/gen-traveltimes.py   # rewrites src/traveltimes.js
+```
+
+Thanks to [TransitMatters](https://transitmatters.org/) for maintaining the
+dashboard and its API. This project is not affiliated with or endorsed by
+TransitMatters or the MBTA.
 
 ## Data integrity
 
@@ -101,6 +126,8 @@ approximation that reads best when zoomed in.
 | `src/data.js`   | Subway geometry + line defs; merges in the CR layer |
 | `src/cr-geometry.js` | Generated commuter-rail stations + line paths |
 | `scripts/gen-cr.py`  | Regenerates `cr-geometry.js` from the GTFS API |
+| `src/traveltimes.js` | Generated median segment travel times (glide pacing) |
+| `scripts/gen-traveltimes.py` | Regenerates `traveltimes.js` from TransitMatters |
 | `src/api.js`    | MBTA v3 API client (vehicles, predictions, audit) |
 | `src/render.js` | SVG map construction, layer modes, pan/zoom |
 | `src/app.js`    | Live polling, train animation, tap + layer toggle |

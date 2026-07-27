@@ -1,6 +1,6 @@
 // Offline app-shell cache. Live train data is always fetched from the network
 // and never cached (it must be real-time), but the app itself loads offline.
-const CACHE = 't-map-v2';
+const CACHE = 't-map-v3';
 const SHELL = [
   './',
   './index.html',
@@ -11,6 +11,7 @@ const SHELL = [
   './src/api.js',
   './src/data.js',
   './src/cr-geometry.js',
+  './src/traveltimes.js',
   './icons/icon.svg',
 ];
 

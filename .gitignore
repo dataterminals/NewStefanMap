@@ -1,1 +1,3 @@
 node_modules/
+# Per-machine Claude Code settings; .claude/launch.json (shared dev config) IS tracked.
+.claude/settings.local.json

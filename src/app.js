@@ -2,47 +2,44 @@
 import { STATIONS, COLORS, ROUTE_COLOR, ROUTE_LAYER, TRACKED_ROUTES, ROUTES_FOR, LINE_META, LINES } from './data.js';
 import { MapView } from './render.js';
 import { MbtaApi } from './api.js';
+import { TRAVEL_TIMES } from './traveltimes.js';
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
 const $ = (sel) => document.querySelector(sel);
 const lerp = (a, b, t) => a + (b - a) * t;
-const easeInOut = (t) => (t < 0.5 ? 2 * t * t : 1 - Math.pow(-2 * t + 2, 2) / 2);
 
 const MOCK = new URLSearchParams(location.search).has('mock');
 
 // --- Train layer ----------------------------------------------------------
+// Positioning model. Each train has a *base* position: either a fixed anchor
+// (dwelling at a station, or the checkpoint fallback when we can't do better)
+// or a *glide* — continuous progress along its current segment, paced by the
+// median travel time for that station pair (baked into traveltimes.js from
+// TransitMatters data). The MBTA feed stays the source of truth: status caps
+// hold the glide short of arrival until the feed confirms it, and whenever
+// truth disagrees with the screen, the difference becomes an *offset* that
+// decays to zero — so corrections read as a nudge, never a teleport.
+const OFFSET_MS = 900;       // how long a correction takes to fade out
+const CHASE_RATE = 1.8;      // 1/s — how fast shown progress approaches the model
+const CAP_TRANSIT = 0.90;    // glide parks here until the feed says INCOMING/STOPPED
+const CAP_INCOMING = 0.97;
+const FLOOR_INCOMING = 0.80; // INCOMING_AT means "nearly there" — catch up if behind
+
 class TrainLayer {
-  constructor(gTrains, onTap) {
+  constructor(gTrains, onTap, { timeScale = 1 } = {}) {
     this.g = gTrains;
     this.onTap = onTap;
-    this.trains = new Map(); // id -> {el, cur, from, to, t0, dur, lastStationId, data}
+    this.timeScale = timeScale; // mock mode compresses time so glides are visible
+    this.trains = new Map(); // id -> rec (see _create)
     this._animating = false;
-  }
-
-  _place(v) {
-    const station = STATIONS[v.stationId];
-    if (!station) return null;
-    const rec = this.trains.get(v.id);
-    let pos;
-    if (v.status === 'STOPPED_AT') {
-      pos = { x: station.x, y: station.y };
-    } else {
-      // Between the previous station we saw this train at and its target.
-      const prevId = rec?.lastStationId;
-      const prev = prevId && STATIONS[prevId] && prevId !== v.stationId
-        ? STATIONS[prevId] : station;
-      const frac = v.status === 'INCOMING_AT' ? 0.82 : 0.45;
-      pos = { x: lerp(prev.x, station.x, frac), y: lerp(prev.y, station.y, frac) };
-    }
-    return pos;
   }
 
   update(vehicles) {
     const seen = new Set();
     for (const v of vehicles) {
       seen.add(v.id);
-      const pos = this._place(v);
-      if (!pos) continue;
+      const station = STATIONS[v.stationId];
+      if (!station) continue;
       let rec = this.trains.get(v.id);
       if (rec && rec.data && rec.data.routeId !== v.routeId) {
         // Same id, different route → different colour/layer. Rebuild the marker
@@ -53,18 +50,75 @@ class TrainLayer {
         rec = null;
       }
       if (!rec) {
-        rec = this._create(v, pos);
+        rec = this._create(v, { x: station.x, y: station.y });
         this.trains.set(v.id, rec);
       }
       rec.data = v;
-      if (v.status === 'STOPPED_AT') rec.lastStationId = v.stationId;
-      this._retarget(rec, pos);
+      if (v.status === 'STOPPED_AT') {
+        this._setStatic(rec, station.x, station.y);
+        rec.lastStationId = v.stationId;
+      } else {
+        this._advance(rec, v, station);
+      }
     }
     // Remove trains that dropped out of the feed.
     for (const [id, rec] of this.trains) {
       if (!seen.has(id)) { rec.el.remove(); this.trains.delete(id); }
     }
     this._tick();
+  }
+
+  // In-transit handling: glide when we know the segment (a previous station and
+  // a baked travel time), else the static 45% / 82% checkpoint placement.
+  _advance(rec, v, station) {
+    const prev = rec.lastStationId;
+    const secs = prev && prev !== v.stationId && STATIONS[prev]
+      ? TRAVEL_TIMES[`${prev}>${v.stationId}`] : null;
+    if (!secs) {
+      const from = prev && STATIONS[prev] && prev !== v.stationId ? STATIONS[prev] : station;
+      const frac = v.status === 'INCOMING_AT' ? 0.82 : 0.45;
+      this._setStatic(rec, lerp(from.x, station.x, frac), lerp(from.y, station.y, frac));
+      return;
+    }
+    if (!rec.seg || rec.seg.fromId !== prev || rec.seg.toId !== v.stationId) {
+      // New segment. Anchor its clock to the vehicle's updated_at: on the poll
+      // where the status flipped, that is ≈ the actual departure time. Bounded
+      // to 20s in the past so a stale timestamp can't fast-forward the train.
+      const now = Date.now();
+      const upd = Date.parse(v.updatedAt || '') || now;
+      const A = STATIONS[prev];
+      this._rebase(rec, A.x, A.y);
+      rec.anchor = null;
+      rec.seg = {
+        fromId: prev, toId: v.stationId,
+        t0: Math.min(now, Math.max(upd, now - 20000)),
+        dur: secs * 1000 * this.timeScale,
+        p: 0, // shown progress; chases the model, never runs backwards
+      };
+      // Point along the segment. Screen-space, not the API's compass bearing:
+      // the schematic is distorted, so a real-world heading wouldn't line up
+      // with the on-screen motion. Compass angle (0 = up, cw); SVG y grows down.
+      rec.bearing = Math.atan2(station.x - A.x, -(station.y - A.y)) * 180 / Math.PI;
+    }
+    rec.segStatus = v.status;
+  }
+
+  // Park the marker at a fixed point (dwell or checkpoint fallback).
+  _setStatic(rec, x, y) {
+    rec.seg = null;
+    if (rec.anchor && rec.anchor.x === x && rec.anchor.y === y) return;
+    const dx = x - rec.cur.x, dy = y - rec.cur.y;
+    if (dx || dy) rec.bearing = Math.atan2(dx, -dy) * 180 / Math.PI;
+    this._rebase(rec, x, y);
+    rec.anchor = { x, y };
+  }
+
+  // The base position is about to move to (bx, by): bank the on-screen
+  // discrepancy as an offset that fades over OFFSET_MS, keeping motion smooth.
+  _rebase(rec, bx, by) {
+    const dx = rec.cur.x - bx, dy = rec.cur.y - by;
+    if (Math.abs(dx) < 0.1 && Math.abs(dy) < 0.1) { rec.off = null; return; }
+    rec.off = { dx, dy, t0: performance.now() };
   }
 
   _create(v, pos) {
@@ -87,24 +141,11 @@ class TrainLayer {
     g.classList.add(ROUTE_LAYER[v.routeId] === 'cr' ? 'only-cr' : 'only-sub');
     g.appendChild(halo); g.appendChild(body);
     this.g.appendChild(g);
-    return { el: g, cur: { ...pos }, from: { ...pos }, to: { ...pos },
-      t0: 0, dur: 0, bearing: v.bearing, lastStationId: v.stationId };
-  }
-
-  _retarget(rec, pos) {
-    if (pos.x === rec.to.x && pos.y === rec.to.y) return;
-    rec.from = { ...rec.cur };
-    rec.to = { ...pos };
-    rec.t0 = performance.now();
-    rec.dur = 1100;
-    // Point the triangle the way the dot is visibly travelling: the on-screen
-    // vector from where it is now to where it's heading. We use this actual
-    // motion rather than the API's real-world bearing because the schematic is
-    // distorted, so a compass heading wouldn't line up with the movement.
-    // Compass angle (0 = up, clockwise); SVG y grows downward. Keep the last
-    // heading if it didn't actually move.
-    const dx = rec.to.x - rec.from.x, dy = rec.to.y - rec.from.y;
-    if (dx || dy) rec.bearing = Math.atan2(dx, -dy) * 180 / Math.PI;
+    const rec = { el: g, cur: { ...pos }, anchor: { ...pos }, seg: null,
+      segStatus: null, off: null, bearing: v.bearing, lastStationId: v.stationId,
+      data: v };
+    this._render(rec);
+    return rec;
   }
 
   _render(rec) {
@@ -115,18 +156,43 @@ class TrainLayer {
   _tick() {
     if (this._animating) return;
     this._animating = true;
+    this._lastT = performance.now();
     const step = () => {
       const now = performance.now();
+      const dt = Math.min(0.1, (now - this._lastT) / 1000);
+      this._lastT = now;
+      const epoch = Date.now();
       let active = false;
       for (const rec of this.trains.values()) {
-        if (rec.dur > 0) {
-          const t = Math.min(1, (now - rec.t0) / rec.dur);
-          const e = easeInOut(t);
-          rec.cur.x = lerp(rec.from.x, rec.to.x, e);
-          rec.cur.y = lerp(rec.from.y, rec.to.y, e);
-          if (t >= 1) rec.dur = 0; else active = true;
+        let bx, by;
+        if (rec.seg) {
+          active = true;
+          const seg = rec.seg;
+          const A = STATIONS[seg.fromId], B = STATIONS[seg.toId];
+          // Model progress from the wall clock, clamped by what the feed has
+          // confirmed; shown progress chases it so floor-jumps stay smooth.
+          let raw = (epoch - seg.t0) / seg.dur;
+          const inc = rec.segStatus === 'INCOMING_AT';
+          raw = Math.max(0, Math.min(raw, inc ? CAP_INCOMING : CAP_TRANSIT));
+          if (inc && raw < FLOOR_INCOMING) raw = FLOOR_INCOMING;
+          if (raw > seg.p) seg.p += (raw - seg.p) * (1 - Math.exp(-dt * CHASE_RATE));
+          bx = lerp(A.x, B.x, seg.p);
+          by = lerp(A.y, B.y, seg.p);
+        } else {
+          bx = rec.anchor.x; by = rec.anchor.y;
         }
-        this._render(rec);
+        if (rec.off) {
+          const t = (now - rec.off.t0) / OFFSET_MS;
+          if (t < 1) {
+            const k = (1 - t) ** 3; // cubic fade: fast early, gentle landing
+            bx += rec.off.dx * k; by += rec.off.dy * k;
+            active = true;
+          } else rec.off = null;
+        }
+        if (bx !== rec.cur.x || by !== rec.cur.y) {
+          rec.cur.x = bx; rec.cur.y = by;
+          this._render(rec);
+        }
       }
       if (active) requestAnimationFrame(step);
       else this._animating = false;
@@ -148,7 +214,10 @@ class App {
     this.mode = localStorage.getItem('tmap_mode') || 'subway';
     if (!ROUTES_FOR[this.mode]) this.mode = 'subway';
     this.map = new MapView($('#map'), this.mode);
-    this.trains = new TrainLayer(this.map.gTrains, (id) => this.showTrain(id));
+    // Mock mode compresses glide time ~12× so segment glides are visible in a
+    // short demo session; live mode runs them at real pace.
+    this.trains = new TrainLayer(this.map.gTrains, (id) => this.showTrain(id),
+      { timeScale: MOCK ? 1 / 12 : 1 });
     this.lastUpdated = 0;
     this._pollTimer = null;
     this._abort = null;
@@ -392,6 +461,10 @@ class App {
       </label>
       <p class="hint">Get a free key at <b>api-v3.mbta.com</b>. Stored only on this device.
       Without one, updates every 10s; with one, every 5s.</p>
+      <p class="hint">Between updates, trains glide at each segment's typical pace, using
+      median travel times derived from the <b>TransitMatters Data Dashboard</b>
+      (dashboard.transitmatters.org). Live MBTA data remains the source of truth
+      for where trains actually are.</p>
       <button id="save-key" class="btn-primary">Save</button>
     `);
     $('#save-key').addEventListener('click', () => {

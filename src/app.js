@@ -1,5 +1,6 @@
 // App orchestration: live polling, train animation, and touch interactions.
-import { STATIONS, COLORS, ROUTE_COLOR, ROUTE_LAYER, TRACKED_ROUTES, ROUTES_FOR, LINE_META, LINES } from './data.js';
+import { STATIONS, COLORS, ROUTE_COLOR, ROUTE_LAYER, TRACKED_ROUTES, ROUTES_FOR, LINE_META, LINES,
+  STATION_LAYERS, layerClass } from './data.js';
 import { MapView } from './render.js';
 import { MbtaApi } from './api.js';
 import { TRAVEL_TIMES } from './traveltimes.js';
@@ -552,12 +553,19 @@ class App {
       const dt = performance.now() - downPt.t;
       downPt = null;
       if (dist > 8 || dt > 700) return; // a drag or long-press, not a tap
-      const elem = document.elementFromPoint(e.clientX, e.clientY);
-      const train = elem?.closest?.('.train');
-      if (train) { this.showTrain(train.dataset.id); return; }
-      const st = elem?.closest?.('.station');
-      if (st) { this.showStation(st.dataset.id); return; }
-      this.closeSheet();
+      const hits = this._hitTest(e.clientX, e.clientY);
+      if (!hits.length) this.closeSheet();
+      // A clear winner (dead-on one target, nothing else close) opens straight
+      // away — the chooser is for genuine ambiguity, not every tap.
+      else if (hits.length === 1 || (hits[0].d < 10 && hits[1].d - hits[0].d > 14))
+        this._openHit(hits[0]);
+      else this.showPicker(hits);
+    });
+    // Delegated once (the sheet's innerHTML is replaced constantly, so
+    // per-render listeners would pile up).
+    $('#sheet-body').addEventListener('click', (e) => {
+      const row = e.target.closest('.pick-row');
+      if (row) this._openHit({ kind: row.dataset.kind, id: row.dataset.id });
     });
     $('#layer-toggle').addEventListener('click', (e) => {
       const btn = e.target.closest('[data-mode]');
@@ -571,6 +579,84 @@ class App {
       if (document.hidden) this._stopPolling();
       else if (!MOCK) this.startPolling();
     });
+  }
+
+  // --- Tap resolution -----------------------------------------------------
+  // Everything within a fingertip of the tap, nearest first. Geometric rather
+  // than DOM hit-testing: elementFromPoint only ever returns the topmost node,
+  // so a train painted over another train — or over a station — left the ones
+  // underneath permanently unreachable.
+  _hitTest(clientX, clientY) {
+    const pt = this.map.screenToSvg(clientX, clientY);
+    const rect = this.map.container.getBoundingClientRect();
+    // Markers are sized in SVG units (so they shrink as you zoom out) while a
+    // fingertip stays ~18 CSS px, so grow the radius as you zoom out — but cap
+    // it well under the typical station gap (~74 units). Uncapped, a fully
+    // zoomed-out tap swept in ~62 units and every tap hit a station.
+    const perPx = this.map.vb.w / Math.max(rect.width, 1);
+    const r = Math.max(14, Math.min(30, 18 * perPx));
+    const hits = [];
+    for (const rec of this.trains.trains.values()) {
+      const layer = ROUTE_LAYER[rec.data.routeId];
+      if (this.mode !== 'both' && layer !== this.mode) continue;
+      const d = Math.hypot(rec.cur.x - pt.x, rec.cur.y - pt.y);
+      if (d <= r) hits.push({ kind: 'train', id: rec.data.id, d, data: rec.data });
+    }
+    for (const st of Object.values(STATIONS)) {
+      const lc = layerClass(STATION_LAYERS[st.id]);
+      if (lc === 'only-cr' && this.mode === 'subway') continue;
+      if (lc === 'only-sub' && this.mode === 'cr') continue;
+      const d = Math.hypot(st.x - pt.x, st.y - pt.y);
+      if (d <= r) hits.push({ kind: 'station', id: st.id, d });
+    }
+    return hits.sort((a, b) => a.d - b.d);
+  }
+
+  _openHit(h) {
+    if (h.kind === 'train') this.showTrain(h.id);
+    else this.showStation(h.id);
+  }
+
+  // Several targets under one fingertip: list them rather than guess. Trains
+  // come first (they move, so they're the harder thing to re-acquire).
+  showPicker(hits) {
+    this._activeStation = null;
+    clearInterval(this._sheetTimer);
+    this.trains.clearHighlight();
+    for (const elm of Object.values(this.map.stationEls)) elm.classList.remove('is-active');
+    // Distance order drives the clear-winner rule, but for the list itself put
+    // trains first: a station stays put, a moving train is the harder target
+    // to re-acquire if you pick wrong.
+    const shown = [...hits]
+      .sort((a, b) => (a.kind === b.kind ? a.d - b.d : a.kind === 'train' ? -1 : 1))
+      .slice(0, 8);
+    const nTrain = shown.filter((h) => h.kind === 'train').length;
+    const nStation = shown.length - nTrain;
+    const parts = [];
+    if (nTrain) parts.push(`${nTrain} train${nTrain > 1 ? 's' : ''}`);
+    if (nStation) parts.push(`${nStation} station${nStation > 1 ? 's' : ''}`);
+    const rows = shown.map((h) => {
+      if (h.kind === 'station') {
+        return `<button class="pick-row" data-kind="station" data-id="${h.id}">
+          <span class="pick-badge pick-badge--station">●</span>
+          <span class="pick-main"><b>${STATIONS[h.id].name}</b><i>Station</i></span>
+        </button>`;
+      }
+      const v = h.data;
+      const color = COLORS[ROUTE_COLOR[v.routeId] || 'red'];
+      const status = { STOPPED_AT: 'Stopped at', INCOMING_AT: 'Arriving at',
+        IN_TRANSIT_TO: 'In transit to' }[v.status] || 'Near';
+      const where = STATIONS[v.stationId]?.name || '—';
+      return `<button class="pick-row" data-kind="train" data-id="${v.id}">
+        <span class="pick-badge" style="background:${color}">${routeShort(v.routeId)}</span>
+        <span class="pick-main"><b>${v.headsign || 'Train'}</b><i>${status} ${where}</i></span>
+      </button>`;
+    }).join('');
+    this._openSheet(`
+      <div class="sheet-head"><div><h2>${parts.join(' · ')}</h2>
+      <p class="sheet-sub">Tap to choose</p></div></div>
+      <div class="pick-list">${rows}</div>
+    `);
   }
 
   _buildLegend() {

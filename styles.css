@@ -207,6 +207,27 @@ body { display: flex; flex-direction: column; }
 .pred-times .dot { opacity: .5; margin: 0 2px; }
 .loading-row { padding: 20px 4px; color: var(--text-dim); text-align: center; }
 
+/* Disambiguation list, shown when several trains/stations share a fingertip. */
+.pick-list { display: flex; flex-direction: column; gap: 2px; padding-bottom: 4px; }
+.pick-row {
+  display: flex; align-items: center; gap: 12px; width: 100%;
+  padding: 10px 8px; border: none; border-radius: 12px;
+  background: transparent; color: var(--text); font: inherit; text-align: left;
+}
+.pick-row:active { background: var(--bg-elev); }
+.pick-badge {
+  flex: none; min-width: 32px; height: 27px; border-radius: 8px;
+  display: grid; place-items: center; color: #fff;
+  font-size: 13px; font-weight: 800;
+}
+.pick-badge--station { background: var(--bg-elev); color: var(--text-dim); font-size: 11px; }
+.pick-main { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.pick-main b { font-size: 15px; font-weight: 700; }
+.pick-main i {
+  font-style: normal; font-size: 12px; color: var(--text-dim);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+
 .train-meta { display: flex; gap: 24px; padding: 4px; }
 .train-meta > div { display: flex; flex-direction: column; }
 .train-meta span { font-size: 12px; color: var(--text-dim); }

@@ -79,8 +79,10 @@ its segment *inferred* from route topology plus its direction of travel, so
 nearly every train is in motion from the first refresh. The app also compares
 how trains are actually clocking each segment against the baked medians and
 stretches or shrinks each line's glide pacing to match (a clamped EWMA pace
-factor), so slow-zone days read honestly. Trains confirmed `STOPPED_AT` a
-platform idle with a slow breathing pulse — alive, not moving — and only
+factor), so slow-zone days read honestly. Because honest inter-station motion
+is slower than the eye registers at network zoom, state is made legible
+instead: moving trains stream a flowing wake behind them, and trains confirmed
+`STOPPED_AT` a platform pulse a glow in their line's colour — and only
 genuinely unknowable segments (commuter rail, branch-merge ambiguities like
 JFK/UMass northbound) fall back to stepped checkpoint placement.
 

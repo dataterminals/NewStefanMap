@@ -92,12 +92,23 @@ body { display: flex; flex-direction: column; }
 .train { cursor: pointer; }
 .train-halo { fill: rgba(10,14,20,.6); }
 .train-body { stroke: #fff; stroke-width: 1.5; stroke-linejoin: round; }
-/* A train confirmed stopped at a platform idles with a slow breath — constant
-   feedback that the data is live, without pretending the train is moving. */
-.train.is-dwelling .train-body { animation: dwell-breathe 2.6s ease-in-out infinite; }
-@keyframes dwell-breathe { 0%, 100% { stroke-opacity: 1; } 50% { stroke-opacity: .3; } }
+/* Two honest state signals, so every icon reads at a glance without faking
+   position: stopped trains pulse a glow in their line's colour; moving trains
+   stream a flowing dashed wake behind them (real inter-station motion is only
+   ~1 SVG unit/s — truthful, but too slow for the eye to call "moving"). */
+.train-glow { opacity: 0; }
+.train.is-dwelling .train-glow { animation: dwell-glow 2.4s ease-in-out infinite; }
+@keyframes dwell-glow { 0%, 100% { opacity: .25; } 50% { opacity: .9; } }
+.train-wake {
+  fill: none; stroke-width: 3; stroke-linecap: round;
+  stroke-dasharray: 3 5; opacity: 0; transition: opacity .4s;
+}
+.train.is-moving .train-wake { opacity: .55; animation: wake-flow 1.1s linear infinite; }
+/* one full dash period (3+5) per cycle => seamless loop, streaming backward */
+@keyframes wake-flow { to { stroke-dashoffset: -8; } }
 @media (prefers-reduced-motion: reduce) {
-  .train.is-dwelling .train-body { animation: none; }
+  .train.is-dwelling .train-glow { animation: none; opacity: .5; }
+  .train.is-moving .train-wake { animation: none; opacity: .3; }
 }
 .train.is-active .train-body { stroke: #35d07f; stroke-width: 2.4; }
 .train.is-active .train-halo { fill: rgba(53,208,127,.3); }

@@ -101,6 +101,28 @@ class TrainLayer {
     this.trains = new Map(); // id -> rec (see _create)
     this._pace = new Map();  // routeId -> EWMA pace factor (see _learnPace)
     this._animating = false;
+    this._ensureGlowDefs();
+  }
+
+  // One radial gradient per line colour, shared by every train's dwell glow.
+  _ensureGlowDefs() {
+    const svg = this.g.ownerSVGElement;
+    if (!svg || svg.querySelector('#train-glow-defs')) return;
+    const defs = document.createElementNS(SVG_NS, 'defs');
+    defs.id = 'train-glow-defs';
+    for (const [key, color] of Object.entries(COLORS)) {
+      const grad = document.createElementNS(SVG_NS, 'radialGradient');
+      grad.id = `glow-${key}`;
+      for (const [offset, opacity] of [['0%', '0.6'], ['55%', '0.25'], ['100%', '0']]) {
+        const stop = document.createElementNS(SVG_NS, 'stop');
+        stop.setAttribute('offset', offset);
+        stop.setAttribute('stop-color', color);
+        stop.setAttribute('stop-opacity', opacity);
+        grad.appendChild(stop);
+      }
+      defs.appendChild(grad);
+    }
+    svg.appendChild(defs);
   }
 
   update(vehicles) {
@@ -126,11 +148,15 @@ class TrainLayer {
       if (v.status === 'STOPPED_AT') {
         this._learnPace(rec, v);
         this._setStatic(rec, station.x, station.y);
-        rec.el.classList.add('is-dwelling'); // slow breathe via CSS — honest idle
+        rec.el.classList.add('is-dwelling'); // line-coloured glow pulse via CSS
+        rec.el.classList.remove('is-moving');
         rec.lastStationId = v.stationId;
       } else {
         rec.el.classList.remove('is-dwelling');
         this._advance(rec, v, station);
+        // Wake only while actually gliding — a static fallback with a flowing
+        // wake would claim motion we aren't showing.
+        rec.el.classList.toggle('is-moving', !!rec.seg);
       }
     }
     // Remove trains that dropped out of the feed.
@@ -240,6 +266,21 @@ class TrainLayer {
     // its own. A slightly larger dark triangle sits behind as a halo so the
     // marker separates from the coloured line it rides on.
     const color = COLORS[ROUTE_COLOR[v.routeId] || 'red'];
+    // Dwell glow: a soft line-coloured bloom that pulses while the train is
+    // confirmed stopped (radial-gradient fill from _ensureGlowDefs — cheap,
+    // no SVG filters). Hidden while moving.
+    const glow = document.createElementNS(SVG_NS, 'circle');
+    glow.setAttribute('class', 'train-glow');
+    glow.setAttribute('r', '16');
+    glow.setAttribute('fill', `url(#glow-${ROUTE_COLOR[v.routeId] || 'red'})`);
+    // A flowing dashed wake streams behind moving trains (CSS-animated). Real
+    // inter-station motion is ~1 SVG unit/s — honest but below what the eye
+    // reads as "moving" at network zoom — so the wake carries that signal
+    // without touching the truthful position.
+    const wake = document.createElementNS(SVG_NS, 'path');
+    wake.setAttribute('class', 'train-wake');
+    wake.setAttribute('d', 'M0,10 L0,25');
+    wake.setAttribute('stroke', color);
     const halo = document.createElementNS(SVG_NS, 'path');
     halo.setAttribute('class', 'train-halo');
     halo.setAttribute('d', 'M0,-13 L10.5,8.5 L-10.5,8.5 Z');
@@ -249,7 +290,7 @@ class TrainLayer {
     body.setAttribute('fill', color);
     // Tag with its layer so the CSS mode class hides it when that layer is off.
     g.classList.add(ROUTE_LAYER[v.routeId] === 'cr' ? 'only-cr' : 'only-sub');
-    g.appendChild(halo); g.appendChild(body);
+    g.appendChild(glow); g.appendChild(wake); g.appendChild(halo); g.appendChild(body);
     this.g.appendChild(g);
     const rec = { el: g, cur: { ...pos }, anchor: { ...pos }, seg: null,
       segStatus: null, off: null, bearing: v.bearing, lastStationId: v.stationId,

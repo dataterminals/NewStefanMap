@@ -88,6 +88,16 @@ body { display: flex; flex-direction: column; }
 .label--minor { display: none; }
 .map.is-zoomed .label--minor { display: block; }
 
+/* --- Geographic underlay (OpenStreetMap, warped to the schematic) ---
+   Deliberately near-threshold: enough to orient by water and green space,
+   never enough to compete with the lines. Non-interactive so taps pass to
+   stations and trains. */
+.basemap { pointer-events: none; }
+.bm-water { fill: #10233a; }
+.bm-park { fill: #12291d; }
+.bm-runway { fill: none; stroke: #1c2634; stroke-width: 2.5; stroke-linecap: round; }
+.map.no-basemap .basemap { display: none; }
+
 /* --- Trains (forward-pointing triangles) --- */
 .train { cursor: pointer; }
 .train-halo { fill: rgba(10,14,20,.6); }
@@ -150,6 +160,16 @@ body { display: flex; flex-direction: column; }
 .legend-item { display: flex; align-items: center; gap: 5px; font-weight: 600; }
 .legend-item i { width: 11px; height: 11px; border-radius: 3px; display: inline-block; }
 
+/* OSM attribution — required by the ODbL wherever that geometry renders. Sits
+   above the legend gradient, out of the way but always legible. */
+.osm-credit {
+  position: absolute; left: 10px; z-index: 16;
+  bottom: calc(var(--safe-bottom) + 34px);
+  font-size: 10px; color: var(--text-dim); opacity: .75;
+}
+.osm-credit a { color: inherit; }
+.map-container.no-basemap ~ .osm-credit { display: none; }
+
 /* --- Bottom sheet --- */
 .sheet {
   position: absolute; left: 0; right: 0; bottom: 0; z-index: 30;
@@ -194,6 +214,8 @@ body { display: flex; flex-direction: column; }
 
 .field { display: flex; flex-direction: column; gap: 6px; margin: 4px 0 12px; }
 .field span { font-size: 13px; color: var(--text-dim); font-weight: 600; }
+.field-row { flex-direction: row; align-items: center; justify-content: space-between; }
+.field-row input[type="checkbox"] { width: 22px; height: 22px; accent-color: #35d07f; }
 .field input {
   background: #0d131c; border: 1px solid var(--line); border-radius: 10px;
   padding: 12px 14px; color: var(--text); font-size: 15px; font-family: inherit;

@@ -374,7 +374,9 @@ class App {
     this.api = new MbtaApi(localStorage.getItem('mbta_api_key') || '');
     this.mode = localStorage.getItem('tmap_mode') || 'subway';
     if (!ROUTES_FOR[this.mode]) this.mode = 'subway';
+    this.basemapOn = localStorage.getItem('tmap_basemap') !== 'off';
     this.map = new MapView($('#map'), this.mode);
+    this._applyBasemap();
     // Mock mode compresses glide time ~12× so segment glides are visible in a
     // short demo session; live mode runs them at real pace.
     this.trains = new TrainLayer(this.map.gTrains, (id) => this.showTrain(id),
@@ -403,6 +405,19 @@ class App {
     this.closeSheet();
     if (MOCK) this._restartMock();
     else this.startPolling();
+  }
+
+  // Geography underlay on/off. The OSM attribution is tied to it: the licence
+  // requires the credit wherever that geometry is displayed, so they toggle
+  // together and never drift apart.
+  setBasemap(on) {
+    this.basemapOn = on;
+    localStorage.setItem('tmap_basemap', on ? 'on' : 'off');
+    this._applyBasemap();
+  }
+  _applyBasemap() {
+    this.map.setBasemapVisible(this.basemapOn);
+    $('#map').classList.toggle('no-basemap', !this.basemapOn);
   }
 
   _syncLayerToggle() {
@@ -616,6 +631,12 @@ class App {
     this._openSheet(`
       <div class="sheet-head"><div><h2>Settings</h2>
       <p class="sheet-sub">Optional MBTA API key raises the refresh rate.</p></div></div>
+      <label class="field field-row">
+        <span>Show geography</span>
+        <input id="basemap-toggle" type="checkbox" ${this.basemapOn ? 'checked' : ''}>
+      </label>
+      <p class="hint">Water, parks, and Logan's runways, warped to fit the diagram —
+      orientation without clutter. Map data © OpenStreetMap contributors.</p>
       <label class="field">
         <span>MBTA API key</span>
         <input id="api-key" type="text" placeholder="paste key (optional)" value="${cur}">
@@ -628,6 +649,7 @@ class App {
       for where trains actually are.</p>
       <button id="save-key" class="btn-primary">Save</button>
     `);
+    $('#basemap-toggle').addEventListener('change', (e) => this.setBasemap(e.target.checked));
     $('#save-key').addEventListener('click', () => {
       const key = $('#api-key').value.trim();
       if (key) localStorage.setItem('mbta_api_key', key);
@@ -730,4 +752,10 @@ function mockPredictions() {
   }));
 }
 
-window.addEventListener('DOMContentLoaded', () => { window.app = new App(); });
+// Module evaluation can finish before OR after DOMContentLoaded depending on
+// how fast the import graph loads (the event already fired = listener never
+// runs, app silently never boots). Check readyState instead of trusting the
+// race.
+const boot = () => { window.app = new App(); };
+if (document.readyState === 'loading') window.addEventListener('DOMContentLoaded', boot);
+else boot();

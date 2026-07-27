@@ -130,6 +130,29 @@ Because the subway schematic is only loosely geographic, the two layers can't
 align perfectly everywhere; the commuter-rail lines are a schematic
 approximation that reads best when zoomed in.
 
+## Geographic underlay (OpenStreetMap)
+
+An optional basemap — water, walkable parks, Logan's runways — sits beneath
+the diagram (toggle under ⚙︎ settings). The schematic is deliberately
+non-geographic, so `scripts/gen-basemap.py` *warps geography to the diagram*: a
+moving-least-squares deformation anchored at every station (plus a few
+hand-placed pins for river crossings) bends OSM geometry so the Charles, the
+harbor, and the Common sit where the stations say they should. Regenerate and
+verify with:
+
+```bash
+python scripts/gen-basemap.py     # rewrites src/basemap.js (responses cached)
+python scripts/check-basemap.py   # topological sanity: crossings + dry checks
+```
+
+Two known soft spots at current tuning (see check-basemap.py): the Green
+Science Park crossing sliver and a river lick near Harvard — cosmetic, pending
+visual pin-tuning.
+
+Basemap data © [OpenStreetMap](https://www.openstreetmap.org/copyright)
+contributors (ODbL). The app displays the required attribution whenever the
+underlay is visible.
+
 ## Project layout
 
 | File | Purpose |
@@ -140,6 +163,10 @@ approximation that reads best when zoomed in.
 | `scripts/gen-cr.py`  | Regenerates `cr-geometry.js` from the GTFS API |
 | `src/traveltimes.js` | Generated median segment travel times (glide pacing) |
 | `scripts/gen-traveltimes.py` | Regenerates `traveltimes.js` from TransitMatters |
+| `src/basemap.js` | Generated OSM underlay, warped to the schematic |
+| `scripts/gen-basemap.py` | Regenerates `basemap.js` (OSM + MLS warp) |
+| `scripts/check-basemap.py` | Topological sanity tests for the underlay |
+| `scripts/serve.py` | Dev server (no-cache static hosting) |
 | `src/api.js`    | MBTA v3 API client (vehicles, predictions, audit) |
 | `src/render.js` | SVG map construction, layer modes, pan/zoom |
 | `src/app.js`    | Live polling, train animation, tap + layer toggle |

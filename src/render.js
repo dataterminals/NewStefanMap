@@ -1,5 +1,6 @@
 // Builds the static SVG diagram and owns pan/zoom (via viewBox manipulation).
 import { STATIONS, LINES, TRANSFERS, COLORS, STATION_LAYERS, layerClass } from './data.js';
+import { BASEMAP } from './basemap.js';
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
 const el = (name, attrs = {}) => {
@@ -59,7 +60,8 @@ export class MapView {
     });
     svg.setAttribute('viewBox', `${b.minX} ${b.minY} ${b.maxX - b.minX} ${b.maxY - b.minY}`);
 
-    // Layer order: line strokes, station markers, labels, trains.
+    // Layer order: basemap, line strokes, station markers, labels, trains.
+    const gBase = this._buildBasemap();
     const gLines = el('g', { class: 'lines' });
     const gStations = el('g', { class: 'stations' });
     const gLabels = el('g', { class: 'labels' });
@@ -114,13 +116,37 @@ export class MapView {
       gLabels.appendChild(label);
     }
 
+    svg.appendChild(gBase);
     svg.appendChild(gLines);
     svg.appendChild(gStations);
     svg.appendChild(gLabels);
     svg.appendChild(gTrains);
     this.svg = svg;
     this.gTrains = gTrains;
+    this.gBase = gBase;
     this.container.appendChild(svg);
+  }
+
+  // Geographic underlay: water, parks, and Logan's runways, pre-warped onto
+  // this coordinate space by scripts/gen-basemap.py. Purely for orientation —
+  // it never intercepts pointer events (see .basemap in styles.css), so taps
+  // still fall through to stations and trains.
+  _buildBasemap() {
+    const g = el('g', { class: 'basemap', 'aria-hidden': 'true' });
+    // Sea + islands as one even-odd path, so islands punch holes in the ocean.
+    if (BASEMAP.sea?.length) {
+      g.appendChild(el('path', { class: 'bm-water', 'fill-rule': 'evenodd',
+        d: BASEMAP.sea.join(' ') }));
+    }
+    for (const [cls, list] of [['bm-water', BASEMAP.water], ['bm-park', BASEMAP.park]]) {
+      for (const d of list || []) g.appendChild(el('path', { class: cls, d }));
+    }
+    for (const d of BASEMAP.runway || []) g.appendChild(el('path', { class: 'bm-runway', d }));
+    return g;
+  }
+
+  setBasemapVisible(on) {
+    this.svg.classList.toggle('no-basemap', !on);
   }
 
   // Alternate label sides along each branch so adjacent labels don't stack.

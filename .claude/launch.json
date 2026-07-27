@@ -4,7 +4,7 @@
     {
       "name": "t-map",
       "runtimeExecutable": "python",
-      "runtimeArgs": ["-m", "http.server", "8137"],
+      "runtimeArgs": ["scripts/serve.py", "8137"],
       "port": 8137
     }
   ]

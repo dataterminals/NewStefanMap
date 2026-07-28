@@ -1,6 +1,7 @@
 // Builds the static SVG diagram and owns pan/zoom (via viewBox manipulation).
 import { STATIONS, LINES, TRANSFERS, COLORS, STATION_LAYERS, layerClass } from './data.js';
 import { BASEMAP } from './basemap.js';
+import { LANDMARKS } from './landmarks.js';
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
 const el = (name, attrs = {}) => {
@@ -60,8 +61,14 @@ export class MapView {
     });
     svg.setAttribute('viewBox', `${b.minX} ${b.minY} ${b.maxX - b.minX} ${b.maxY - b.minY}`);
 
-    // Layer order: basemap, line strokes, station markers, labels, trains.
+    // Layer order: basemap, landmark footprints, line strokes, landmark
+    // labels, station markers, station labels, trains. Landmark shapes sit
+    // under the lines (they're context, not content) but their labels sit
+    // above, or the line strokes would cut through the text.
     const gBase = this._buildBasemap();
+    const gLandmarks = el('g', { class: 'landmarks', 'aria-hidden': 'true' });
+    const gLandmarkLabels = el('g', { class: 'landmarks landmark-labels', 'aria-hidden': 'true' });
+    this._buildLandmarks(gLandmarks, gLandmarkLabels);
     const gLines = el('g', { class: 'lines' });
     const gStations = el('g', { class: 'stations' });
     const gLabels = el('g', { class: 'labels' });
@@ -117,7 +124,9 @@ export class MapView {
     }
 
     svg.appendChild(gBase);
+    svg.appendChild(gLandmarks);
     svg.appendChild(gLines);
+    svg.appendChild(gLandmarkLabels);
     svg.appendChild(gStations);
     svg.appendChild(gLabels);
     svg.appendChild(gTrains);
@@ -143,6 +152,23 @@ export class MapView {
     }
     for (const d of BASEMAP.runway || []) g.appendChild(el('path', { class: 'bm-runway', d }));
     return g;
+  }
+
+  // Large landmarks, warped from OSM footprints. Drawn as a shape plus a
+  // label; the label sits just below the footprint. Only the top-ranked
+  // handful are labelled at every zoom — the rest reveal when zoomed in, the
+  // same way minor station labels do, so downtown doesn't turn into soup.
+  _buildLandmarks(gShapes, gLabels) {
+    for (const lm of LANDMARKS) {
+      gShapes.appendChild(el('path', { class: `lm-shape lm-${lm.kind}`, d: lm.d }));
+      const t = el('text', {
+        x: lm.x, y: lm.y,
+        class: `lm-label${lm.major ? ' lm-label--major' : ' lm-label--minor'}`,
+        'text-anchor': 'middle', 'dominant-baseline': 'middle',
+      });
+      t.textContent = lm.name;
+      gLabels.appendChild(t);
+    }
   }
 
   setBasemapVisible(on) {

@@ -48,10 +48,13 @@
 
   <div id="legend" class="legend"></div>
 
-  <!-- The geography underlay is drawn by hand in the diagram's own coordinate
-       space (see scripts/make-basemap.mjs), not traced from survey data, so
-       there is no upstream source to credit here. -->
-  <div id="geo-note" class="geo-note">Geography stylised to fit the diagram</div>
+  <!-- Two different provenances, so the note states both: the water and green
+       space are drawn by hand in the diagram's own coordinate space (no
+       upstream source), while landmark names and footprints come from OSM,
+       whose ODbL requires visible attribution wherever they're shown. -->
+  <div id="geo-note" class="geo-note">Geography stylised · Landmarks ©
+    <a href="https://www.openstreetmap.org/copyright" target="_blank"
+       rel="noopener">OpenStreetMap</a></div>
 
   <section id="sheet" class="sheet" aria-live="polite">
     <button id="sheet-close" class="sheet-close" aria-label="Close">✕</button>

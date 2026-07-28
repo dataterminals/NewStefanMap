@@ -96,12 +96,28 @@ body { display: flex; flex-direction: column; }
 .bm-water { fill: #10233a; }
 .bm-park { fill: #12291d; }
 .bm-runway { fill: none; stroke: #1c2634; stroke-width: 2.5; stroke-linecap: round; }
-.map.no-basemap .basemap { display: none; }
+.map.no-basemap .basemap, .map.no-basemap .landmarks { display: none; }
 /* Drawn to the subway diagram's proportions. The commuter-rail layer is
    radially compressed onto the same canvas, which lands North Shore and South
    Shore stations out where open water belongs — so the underlay only shows in
    the view it was designed for. */
-.map:not(.mode-subway) .basemap { display: none; }
+.map:not(.mode-subway) .basemap,
+.map:not(.mode-subway) .landmarks { display: none; }
+
+/* --- Landmarks (warped OSM footprints) --- */
+.landmarks { pointer-events: none; }
+.lm-shape { fill: #1c2432; }
+.lm-stadium, .lm-museum, .lm-monument { fill: #26303f; }  /* the ones you steer by */
+.lm-label {
+  fill: #7d8899; font-size: 8.5px; font-weight: 600;
+  paint-order: stroke; stroke: rgba(10,14,20,.85); stroke-width: 2.5;
+  stroke-linejoin: round;
+}
+.lm-label--major { font-size: 9.5px; fill: #93a0b4; }
+/* Minor landmarks would pile onto downtown at full-network zoom; they appear
+   with the minor station labels instead. */
+.lm-label--minor { display: none; }
+.map.is-zoomed .lm-label--minor { display: block; }
 
 /* --- Trains (forward-pointing triangles) --- */
 .train { cursor: pointer; }
@@ -174,6 +190,7 @@ body { display: flex; flex-direction: column; }
   bottom: calc(var(--safe-bottom) + 34px);
   font-size: 10px; color: var(--text-dim); opacity: .7;
 }
+.geo-note a { color: inherit; }
 .map-container.no-basemap ~ .geo-note { display: none; }
 
 /* --- Bottom sheet --- */

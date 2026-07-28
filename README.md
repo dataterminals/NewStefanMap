@@ -176,10 +176,40 @@ in the Rail and Both views: the commuter-rail layer is radially compressed onto
 the same canvas, which parks Beverly Farms and West Hingham exactly where open
 ocean belongs, and no single shape satisfies both layouts.
 
-Because nothing here is traced from survey data, there is no upstream source to
-credit — the app shows a "geography stylised to fit the diagram" note instead,
-which is both the honest claim and a warning not to navigate by it. The
-superseded OSM pipeline is kept in `scripts/gen-basemap.py` for reference.
+Nothing in the underlay is traced from survey data, so the note in the corner
+says "geography stylised" — both the honest claim and a warning not to navigate
+by it.
+
+## Landmarks
+
+Large landmarks — Fenway Park, TD Garden, the Prudential, the State House,
+museums, the Aquarium — *are* derived from OpenStreetMap, by
+`scripts/gen-landmarks.py`. That works where the water underlay didn't purely
+because of scale: coastlines span many triangles of the station warp and smear,
+while a building footprint sits inside one or two and transforms almost
+affinely, so it still looks like itself.
+
+Selection is the hard part, and raw footprint area is a bad proxy for
+"landmark" — ranking by it put four suburban campuses above TD Garden. What
+works is a blend: cap the area a shape can claim, weight by tag family, weight
+by distance to the nearest station (you orient by what you can see from the
+platform), and boost anything carrying a `wikidata`/`wikipedia` tag, which is
+the best notability signal OSM offers. Loose tag families (`historic=building`,
+`amenity=library`, any tall building) must clear that notability bar; specific
+ones like `leisure=stadium` stand alone. Malls, hotels, schools, cemeteries and
+the stations themselves are filtered out. The script prints its full pick list
+so it can be eyeballed — curation is good, not perfect.
+
+```bash
+python scripts/gen-landmarks.py   # rewrites src/landmarks.js
+```
+
+Landmark names and geometry are © [OpenStreetMap](https://www.openstreetmap.org/copyright)
+contributors (ODbL), and the app shows that attribution whenever they're on
+screen. The superseded OSM *underlay* pipeline stays in
+`scripts/gen-basemap.py`, which is also where the shared geographic toolkit
+lives — the local projection, the OSM fetcher, and the triangulated warp that
+`gen-landmarks.py` reuses.
 
 ## Project layout
 
@@ -194,7 +224,9 @@ superseded OSM pipeline is kept in `scripts/gen-basemap.py` for reference.
 | `src/basemap.js` | Generated geography underlay (drawn, station-validated) |
 | `scripts/make-basemap.mjs` | Authors + validates `basemap.js` |
 | `scripts/preview-basemap.mjs` | Renders a standalone SVG of the map |
-| `scripts/gen-basemap.py` | Superseded OSM-warping pipeline, kept for reference |
+| `src/landmarks.js` | Generated landmark footprints + labels (from OSM) |
+| `scripts/gen-landmarks.py` | Regenerates `landmarks.js`; ranks OSM landmarks |
+| `scripts/gen-basemap.py` | Superseded underlay pipeline + shared warp toolkit |
 | `scripts/check-basemap.py` | Topology tests for the old warped underlay |
 | `scripts/serve.py` | Dev server (no-cache static hosting) |
 | `src/api.js`    | MBTA v3 API client (vehicles, predictions, audit) |

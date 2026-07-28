@@ -34,8 +34,14 @@ _spec.loader.exec_module(gb)
 
 BBOX = (42.30, -71.20, 42.42, -70.98)   # the dense core; outer branches have few landmarks
 MIN_AREA_M2 = 2500.0
-MAX_LANDMARKS = 40
-MAJOR_COUNT = 14        # labelled at every zoom; the rest reveal when zoomed in
+MAX_LANDMARKS = 28
+MAJOR_COUNT = 8         # labelled at every zoom; the rest reveal when zoomed in
+# Which landmark is worth a permanent label is a different question from which
+# is worth drawing: a hospital campus is large and useful context, but you
+# don't tell a stranger "get off near the hospital" the way you say "by
+# Fenway". Applied only to pick the always-labelled set.
+MAJOR_PRIORITY = {"stadium": 3.0, "museum": 3.0, "civic": 2.5, "monument": 2.0,
+                  "tower": 2.0, "terminal": 1.5, "campus": 0.5, "hospital": 0.4}
 # Raw footprint area is a terrible proxy for "landmark": ranking by it put four
 # sprawling suburban campuses above TD Garden and the Museum of Science. Cap
 # the area a shape can claim, take its square root, and weight by how close it
@@ -75,6 +81,15 @@ KINDS = [
 # thought the place worth an encyclopaedia entry. It cleanly separates Faneuil
 # Hall from an equally large office block.
 NOTABLE_BOOST = 2.5
+# Stronger still: a heritage listing (the National Register, in the US) or an
+# explicit visitor-attraction tag. This is what separates Fenway Park from an
+# equally large and equally wikidata'd university football field.
+HERITAGE_BOOST = 2.2
+# A venue standing inside a university campus is a campus facility, however
+# big and well-tagged: Alumni Stadium and Nickerson Field are stadiums by every
+# tag Fenway has, and the thing that actually distinguishes them is that they
+# sit inside Boston College and BU. Structural, so no name lists needed.
+CAMPUS_FACILITY_PENALTY = 0.2
 MIN_TOWER_HEIGHT_M = 80.0   # otherwise every tagged apartment block qualifies
 
 
@@ -128,6 +143,11 @@ def excluded(tags):
 
 def notable(tags):
     return "wikidata" in tags or "wikipedia" in tags
+
+
+def heritage(tags):
+    return ("heritage" in tags or "ref:nrhp" in tags
+            or tags.get("tourism") == "attraction")
 
 
 def height_m(tags):
@@ -188,6 +208,29 @@ def main():
                 return pts
         return []
 
+    def in_poly(pt, poly):
+        x, y = pt
+        hit = False
+        j = len(poly) - 1
+        for i in range(len(poly)):
+            xi, yi = poly[i]
+            xj, yj = poly[j]
+            if (yi > y) != (yj > y) and x < (xj - xi) * (y - yi) / (yj - yi) + xi:
+                hit = not hit
+            j = i
+        return hit
+
+    campus_polys = []
+    for el in els:
+        if el["type"] == "node":
+            continue
+        t = el.get("tags") or {}
+        if t.get("amenity") in ("university", "college") or t.get("building") == "university":
+            pts = ring_of(el)
+            if len(pts) >= 4 and gb.ring_area_km2(pts) * 1e6 > 20_000:
+                campus_polys.append(pts)
+    print(f"  {len(campus_polys)} campus polygons for facility demotion")
+
     picks = {}
     for el in els:
         if el["type"] == "node":
@@ -214,6 +257,10 @@ def main():
                  / (1.0 + near / NEAR_SCALE_M))
         if notable(tags):
             score *= NOTABLE_BOOST
+        if heritage(tags):
+            score *= HERITAGE_BOOST
+        if kind != "campus" and any(in_poly((cx, cy), poly) for poly in campus_polys):
+            score *= CAMPUS_FACILITY_PENALTY
         prev = picks.get(name)
         if prev is None or score > prev["score"]:
             picks[name] = {"name": name, "kind": kind, "score": score,
@@ -232,6 +279,10 @@ def main():
     print(f"  {len(picks)} candidates -> {len(deduped)} after dedupe "
           f"-> keeping {len(ranked)}")
 
+    majors = {id(p) for p in sorted(
+        ranked, key=lambda p: -p["score"] * MAJOR_PRIORITY.get(p["kind"], 1.0)
+    )[:MAJOR_COUNT]}
+
     out = []
     for i, p in enumerate(ranked):
         w = [warp(x, y) for x, y in gb.simplify(p["pts"], 12.0)]
@@ -240,7 +291,7 @@ def main():
         cx = sum(q[0] for q in w) / len(w)
         cy = sum(q[1] for q in w) / len(w)
         d = "M" + " L".join(f"{x:.1f} {y:.1f}" for x, y in w) + " Z"
-        out.append({"name": p["name"], "kind": p["kind"], "major": i < MAJOR_COUNT,
+        out.append({"name": p["name"], "kind": p["kind"], "major": id(p) in majors,
                     "x": round(cx, 1), "y": round(cy, 1), "d": d,
                     "m2": int(p["area"])})
 

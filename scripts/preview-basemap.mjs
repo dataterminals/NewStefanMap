@@ -50,12 +50,22 @@ for (const line of LINES) {
       + `stroke-linejoin="round" stroke-linecap="round" opacity="${line.layer === 'cr' ? 0.75 : 1}"/>`);
   }
 }
-for (const lm of LANDMARKS) {
+// Mirror the app's default view: only major labels, and drop any that would
+// collide. The app measures real text; here we estimate from character count,
+// which is close enough to keep the preview representative.
+const placed = [];
+for (const lm of LANDMARKS.filter((l) => l.major)) {
+  const fs = 9.5;
+  const w = lm.name.length * fs * 0.52, h = fs * 1.1;
+  const box = { x: lm.x - w / 2, y: lm.y - h / 2, w, h };
+  const clash = placed.some((o) => box.x < o.x + o.w && box.x + box.w > o.x
+    && box.y < o.y + o.h && box.y + box.h > o.y);
+  if (clash) continue;
+  placed.push(box);
   const esc = lm.name.replace(/&/g, '&amp;').replace(/</g, '&lt;');
   parts.push(`<text x="${lm.x}" y="${lm.y}" text-anchor="middle" `
     + `dominant-baseline="middle" font-family="system-ui, sans-serif" `
-    + `font-size="${lm.major ? 9.5 : 8.5}" font-weight="600" `
-    + `fill="${lm.major ? '#93a0b4' : '#7d8899'}" `
+    + `font-size="${fs}" font-weight="600" fill="#93a0b4" `
     + `paint-order="stroke" stroke="rgba(10,14,20,.85)" stroke-width="2.5" `
     + `stroke-linejoin="round">${esc}</text>`);
 }

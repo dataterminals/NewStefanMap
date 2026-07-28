@@ -133,7 +133,42 @@ export class MapView {
     this.svg = svg;
     this.gTrains = gTrains;
     this.gBase = gBase;
+    this.gLandmarkLabels = gLandmarkLabels;
+    this.gStationLabels = gLabels;
     this.container.appendChild(svg);
+    // Synchronous, not rAF: getBBox forces the layout it needs, and rAF never
+    // fires while the tab is in the background — which would leave a
+    // backgrounded load showing overlapping labels until the first zoom.
+    this._cullLandmarkLabels();
+  }
+
+  // Drop any landmark label that would collide with a station label or with a
+  // higher-ranked landmark. Tiering by zoom thins the set, but only measuring
+  // the laid-out text can promise they never actually overlap — and station
+  // labels always win, because they're the map's content rather than context.
+  _cullLandmarkLabels() {
+    if (!this.gLandmarkLabels) return;
+    const pad = 1.5;
+    const boxes = [];
+    const overlaps = (b) => boxes.some((o) =>
+      b.x - pad < o.x + o.width && b.x + b.width + pad > o.x &&
+      b.y - pad < o.y + o.height && b.y + b.height + pad > o.y);
+    const visible = (t) => getComputedStyle(t).display !== 'none';
+
+    for (const t of this.gStationLabels.querySelectorAll('text')) {
+      if (visible(t)) boxes.push(t.getBBox());
+    }
+    // Majors first so they win ties against lower-ranked neighbours.
+    const labels = [...this.gLandmarkLabels.querySelectorAll('text')]
+      .sort((a, b) => b.classList.contains('lm-label--major')
+        - a.classList.contains('lm-label--major'));
+    for (const t of labels) {
+      t.classList.remove('lm-collide');
+      if (!visible(t)) continue;
+      const box = t.getBBox();
+      if (overlaps(box)) t.classList.add('lm-collide');
+      else boxes.push(box);
+    }
   }
 
   // Geographic underlay: water, parks, and Logan's runways, pre-warped onto
@@ -289,7 +324,13 @@ export class MapView {
     this.vb.h = h;
     this.svg.setAttribute('viewBox', `${this.vb.x} ${this.vb.y} ${this.vb.w} ${this.vb.h}`);
     const scale = this.content.w / this.vb.w;
-    this.svg.classList.toggle('is-zoomed', scale > 1.55);
+    const zoomed = scale > 1.55;
+    const changed = zoomed !== this._wasZoomed;
+    this._wasZoomed = zoomed;
+    this.svg.classList.toggle('is-zoomed', zoomed);
+    // Crossing the zoom threshold reveals a different set of labels, so the
+    // collision pass has to run again — but only then, not every frame.
+    if (changed) this._cullLandmarkLabels();
   }
 
   _fit() { this._fitCentered(); }

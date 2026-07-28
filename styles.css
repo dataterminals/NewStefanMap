@@ -118,6 +118,9 @@ body { display: flex; flex-direction: column; }
    with the minor station labels instead. */
 .lm-label--minor { display: none; }
 .map.is-zoomed .lm-label--minor { display: block; }
+/* Culled by the collision pass — visibility, not display, so it can still be
+   measured on the next pass. */
+.lm-collide { visibility: hidden; }
 
 /* --- Trains (forward-pointing triangles) --- */
 .train { cursor: pointer; }

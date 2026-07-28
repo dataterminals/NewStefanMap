@@ -50,17 +50,31 @@ MIN_PARK_KM2 = 0.06
 VIRTUAL_CONTROLS = [
     # (real point, schematic point, weight). Weight >1 because one pin must
     # out-pull the several stations blended within the softening radius.
-    # One pin per real-world water crossing the warp must honour: mid-crossing
-    # geography -> midpoint of the schematic segment that crosses there.
+    # Mid-crossing geography -> midpoint of the schematic segment that crosses
+    # there. Weights only matter to the MLS warp; the piecewise-affine warp
+    # honours every control exactly.
     ((42.3613, -71.0786), (381, 591), 10.0),   # Longfellow: Red, Kendall-Charles/MGH
     ((42.3665, -71.0646), (528, 613), 8.0),    # dam: Green, Science Park-North Station
-    ((42.3645, -71.0454), (728, 720), 8.0),    # harbor tunnel: Blue, Aquarium-Maverick
     ((42.3480, -71.0565), (663, 900), 8.0),    # Fort Point Channel: Red, South Sta-Broadway
-    # The river's Harvard bend comes within ~400 m of Harvard station; hold it
-    # southwest of the Harvard-Central segment so the Red Line stays dry there,
-    # as it does in reality.
-    ((42.3692, -71.1210), (266, 423), 10.0),
 ]
+# Known soft spot: the Charles grazes the Harvard-Central track (see
+# check-basemap.py). No station sits between Harvard and the river, so one
+# large triangle governs that gap. Pinning a single river point doesn't fix it
+# — the rest of the long polygon still lands by triangulation, and a lone pin
+# measurably made it worse (2 offending rings became 4). Fixing it properly
+# needs a run of pins along the Cambridge riverbank.
+
+# Crossings whose pins are *derived* rather than hand-typed: the generator
+# finds where the real line between two stations enters and leaves the water
+# and pins those points onto the matching fractions of the schematic segment.
+# Reserved for the one crossing a mid-water hint can't hold — the harbour,
+# where dense downtown stations otherwise drag the coastline ~50 units west of
+# Aquarium. Applying this to every crossing over-constrains the fit and makes
+# the map worse overall, which is why the rest stay hand-hinted above.
+WATER_CROSSINGS = [
+    ("place-aqucl", "place-mvbcl"),   # Blue under the harbour
+]
+CROSSING_WEIGHT = 30.0
 SIMPLIFY_M = {"ocean": 30.0, "water": 25.0, "park": 40.0, "runway": 10.0}
 
 
@@ -179,6 +193,28 @@ LAT0, LON0 = 42.33, -71.08
 def to_plane(lat, lon):
     return ((lon - LON0) * math.cos(math.radians(LAT0)) * 111320.0,
             (lat - LAT0) * 110540.0)
+
+
+# Post-warp sanity. The deformation is non-uniform, so a shape can come out
+# collapsed into a sliver (a few OSM stream polygons ended up as hairlines
+# lying right across the Red Line at Harvard — invisible, but they still read
+# as "water"). Filter on area ALONE: "too small to see" is honest, whereas
+# thinness is not, because half of Boston's real landmarks are long and thin
+# (the Charles, its riverside reservations, Belle Isle Marsh). Compactness is
+# still computed, but only for the report.
+MIN_WARPED_AREA = 10.0    # schematic units^2; stations sit ~74 units apart
+
+
+def poly_area_units(pts):
+    a = 0.0
+    for i in range(len(pts) - 1):
+        a += pts[i][0] * pts[i + 1][1] - pts[i + 1][0] * pts[i][1]
+    return abs(a) / 2
+
+
+def poly_perimeter_units(pts):
+    return sum(math.hypot(pts[i + 1][0] - pts[i][0], pts[i + 1][1] - pts[i][1])
+               for i in range(len(pts) - 1))
 
 
 def ring_area_km2(pts):
@@ -388,6 +424,180 @@ def close_coastline(chains, rect):
 
 
 # --- warp ------------------------------------------------------------------
+def seg_intersect_t(a, b, c, d):
+    """Fraction along a->b where it crosses segment c->d, or None."""
+    d1 = (b[0] - a[0], b[1] - a[1])
+    d2 = (d[0] - c[0], d[1] - c[1])
+    den = d1[0] * d2[1] - d1[1] * d2[0]
+    if abs(den) < 1e-12:
+        return None
+    t = ((c[0] - a[0]) * d2[1] - (c[1] - a[1]) * d2[0]) / den
+    u = ((c[0] - a[0]) * d1[1] - (c[1] - a[1]) * d1[0]) / den
+    return t if 0 <= t <= 1 and 0 <= u <= 1 else None
+
+
+def crossing_pins(a_plane, b_plane, a_schem, b_schem, edges):
+    """Pins putting water across a schematic segment: find where the real line
+    first enters and last leaves the water, and map those to the same
+    fractions of the drawn segment."""
+    ts = []
+    for c, d in edges:
+        t = seg_intersect_t(a_plane, b_plane, c, d)
+        if t is not None:
+            ts.append(t)
+    if not ts:
+        return []
+    out = []
+    for t in (min(ts), max(ts)):
+        src = (a_plane[0] + t * (b_plane[0] - a_plane[0]),
+               a_plane[1] + t * (b_plane[1] - a_plane[1]))
+        dst = (a_schem[0] + t * (b_schem[0] - a_schem[0]),
+               a_schem[1] + t * (b_schem[1] - a_schem[1]))
+        out.append((src, dst))
+    return out
+
+
+def delaunay_triangles(pts):
+    """Bowyer-Watson Delaunay triangulation. Returns index triples."""
+    n = len(pts)
+    minx = min(p[0] for p in pts); maxx = max(p[0] for p in pts)
+    miny = min(p[1] for p in pts); maxy = max(p[1] for p in pts)
+    dmax = max(maxx - minx, maxy - miny) * 10 or 1.0
+    cx, cy = (minx + maxx) / 2, (miny + maxy) / 2
+    work = list(pts) + [(cx - dmax, cy - dmax), (cx + dmax, cy - dmax), (cx, cy + dmax)]
+    tris = [(n, n + 1, n + 2)]
+
+    def circum(t):
+        (ax, ay), (bx, by), (cx_, cy_) = work[t[0]], work[t[1]], work[t[2]]
+        d = 2 * (ax * (by - cy_) + bx * (cy_ - ay) + cx_ * (ay - by))
+        if abs(d) < 1e-12:
+            return None
+        ux = ((ax*ax + ay*ay) * (by - cy_) + (bx*bx + by*by) * (cy_ - ay)
+              + (cx_*cx_ + cy_*cy_) * (ay - by)) / d
+        uy = ((ax*ax + ay*ay) * (cx_ - bx) + (bx*bx + by*by) * (ax - cx_)
+              + (cx_*cx_ + cy_*cy_) * (bx - ax)) / d
+        return ux, uy, (ux - ax) ** 2 + (uy - ay) ** 2
+
+    for i in range(n):
+        px, py = work[i]
+        bad, good = [], []
+        for t in tris:
+            c = circum(t)
+            if c and (px - c[0]) ** 2 + (py - c[1]) ** 2 < c[2] - 1e-9:
+                bad.append(t)
+            else:
+                good.append(t)
+        edges = {}
+        for t in bad:
+            for e in ((t[0], t[1]), (t[1], t[2]), (t[2], t[0])):
+                k = (min(e), max(e))
+                edges[k] = edges.get(k, 0) + 1
+        tris = good + [(a, b, i) for (a, b), cnt in edges.items() if cnt == 1]
+    return [t for t in tris if all(v < n for v in t)]
+
+
+def solve3(m, v):
+    """Gaussian elimination for a 3x3 system."""
+    a = [row[:] + [v[i]] for i, row in enumerate(m)]
+    for c in range(3):
+        p = max(range(c, 3), key=lambda r: abs(a[r][c]))
+        if abs(a[p][c]) < 1e-12:
+            return None
+        a[c], a[p] = a[p], a[c]
+        for r in range(3):
+            if r == c:
+                continue
+            f = a[r][c] / a[c][c]
+            for k in range(c, 4):
+                a[r][k] -= f * a[c][k]
+    return [a[i][3] / a[i][i] for i in range(3)]
+
+
+def global_affine(src, dst):
+    """Least-squares affine mapping src -> dst over all controls."""
+    sxx = sxy = sx = syy = sy = s1 = 0.0
+    for (x, y) in src:
+        sxx += x * x; sxy += x * y; sx += x
+        syy += y * y; sy += y; s1 += 1
+    m = [[sxx, sxy, sx], [sxy, syy, sy], [sx, sy, s1]]
+    out = []
+    for k in (0, 1):
+        bx = by = bc = 0.0
+        for (x, y), q in zip(src, dst):
+            bx += x * q[k]; by += y * q[k]; bc += q[k]
+        sol = solve3(m, [bx, by, bc])
+        out.append(sol or [1.0 if k == 0 else 0.0, 0.0 if k == 0 else 1.0, 0.0])
+    return lambda x, y: (out[0][0] * x + out[0][1] * y + out[0][2],
+                         out[1][0] * x + out[1][1] * y + out[1][2])
+
+
+def piecewise_affine_warp(controls_src, controls_dst):
+    """Rubber-sheet the plane through the control points: triangulate them and
+    map each triangle by the affine transform its three corners define.
+
+    Unlike a smooth global fit, this is EXACT at every control point and
+    strictly local — a station or pin only affects the triangles it touches,
+    so correcting one crossing can't drag a neighbouring one off. That matters
+    here because the schematic is wildly non-conformal (downtown stations sit
+    ~200 m apart in reality but ~80 units apart on the diagram), which no
+    smooth warp can satisfy everywhere at once.
+    """
+    # Ring the controls with "ghost" points whose destinations come from a
+    # global least-squares affine, so the triangulated hull always covers the
+    # working area. This is defensive, not a bug fix: today the commuter-rail
+    # stations already stretch the hull past the bbox, so the out-of-hull path
+    # below is never taken (adding the ring left the output byte-identical).
+    # It matters if the bbox ever grows or the CR layer goes away, because
+    # that fallback picks a triangle by proximity and is discontinuous —
+    # adjacent vertices would grab different affines and the coast would spike.
+    controls_src = list(controls_src)
+    controls_dst = list(controls_dst)
+    ga = global_affine(controls_src, controls_dst)
+    xs = [p[0] for p in controls_src]; ys = [p[1] for p in controls_src]
+    cx, cy = (min(xs) + max(xs)) / 2, (min(ys) + max(ys)) / 2
+    rad = max(max(xs) - min(xs), max(ys) - min(ys)) * 1.6
+    for i in range(24):
+        a = 2 * math.pi * i / 24
+        g = (cx + rad * math.cos(a), cy + rad * math.sin(a))
+        controls_src.append(g)
+        controls_dst.append(ga(*g))
+
+    tris = delaunay_triangles(controls_src)
+    cells = []
+    for t in tris:
+        (x1, y1), (x2, y2), (x3, y3) = (controls_src[i] for i in t)
+        det = (y2 - y3) * (x1 - x3) + (x3 - x2) * (y1 - y3)
+        if abs(det) < 1e-9:
+            continue
+        cx = (x1 + x2 + x3) / 3, (y1 + y2 + y3) / 3
+        cells.append((t, det, (x1, y1), (x2, y2), (x3, y3), cx))
+
+    def bary(cell, x, y):
+        _t, det, (x1, y1), (x2, y2), (x3, y3), _c = cell
+        l1 = ((y2 - y3) * (x - x3) + (x3 - x2) * (y - y3)) / det
+        l2 = ((y3 - y1) * (x - x3) + (x1 - x3) * (y - y3)) / det
+        return l1, l2, 1 - l1 - l2
+
+    def apply(cell, l):
+        t = cell[0]
+        d1, d2, d3 = (controls_dst[i] for i in t)
+        return (l[0] * d1[0] + l[1] * d2[0] + l[2] * d3[0],
+                l[0] * d1[1] + l[1] * d2[1] + l[2] * d3[1])
+
+    def f(x, y):
+        for cell in cells:
+            l = bary(cell, x, y)
+            if l[0] >= -1e-9 and l[1] >= -1e-9 and l[2] >= -1e-9:
+                return apply(cell, l)
+        # Outside the station hull (harbour islands, the far commuter belt):
+        # extend the nearest triangle's affine rather than leaving a hole.
+        best = min(cells, key=lambda c: (c[5][0] - x) ** 2 + (c[5][1] - y) ** 2)
+        return apply(best, bary(best, x, y))
+
+    f.triangle_count = len(cells)
+    return f
+
+
 def mls_warp(controls_src, controls_dst, control_w=None):
     """Moving-least-squares affine deformation (Schaefer et al. 2006). The
     per-vertex affine fit maps the y-up metres plane straight into y-down
@@ -491,6 +701,11 @@ def main():
     ocean_polys = close_coastline(open_chains, rect)
     print(f"  coastline: {len(ocean_polys)} sea polys, {len(island_rings)} islands")
 
+    # Rings carry an OSM label from here on, so the distortion report can name
+    # whatever it drops instead of printing anonymous coordinates.
+    def name_of(el, prefix):
+        return tag(el, "name") or f"{prefix}{el['id']}"
+
     # Inland water: standalone closed ways + multipolygon relations.
     water_rings = []
     seen_way_ids = set()
@@ -503,14 +718,14 @@ def main():
             for ring_ids in assemble_rings([ways[i]["nodes"] for i in member_ids]):
                 pts = [nodes[nid] for nid in ring_ids if nid in nodes]
                 if len(pts) >= 4:
-                    water_rings.append(pts)
+                    water_rings.append((name_of(r, "rel"), pts))
     for w in ways.values():
         if w["id"] in seen_way_ids:
             continue
         if tag(w, "natural") == "water" or tag(w, "waterway") == "riverbank":
             pts = way_pts(w["id"])
             if len(pts) >= 4 and pts[0] == pts[-1]:
-                water_rings.append(pts)
+                water_rings.append((name_of(w, "way"), pts))
 
     # Parks, same assembly path.
     park_rings = []
@@ -524,32 +739,33 @@ def main():
             for ring_ids in assemble_rings([ways[i]["nodes"] for i in member_ids]):
                 pts = [nodes[nid] for nid in ring_ids if nid in nodes]
                 if len(pts) >= 4:
-                    park_rings.append(pts)
+                    park_rings.append((name_of(r, "rel"), pts))
     for w in ways.values():
         if w["id"] in seen_way_ids:
             continue
         if tag(w, "leisure") in ("park", "garden", "nature_reserve"):
             pts = way_pts(w["id"])
             if len(pts) >= 4 and pts[0] == pts[-1]:
-                park_rings.append(pts)
+                park_rings.append((name_of(w, "way"), pts))
 
-    runways = [way_pts(w["id"]) for w in ways.values() if tag(w, "aeroway") == "runway"]
+    runways = [(name_of(w, "way"), way_pts(w["id"]))
+               for w in ways.values() if tag(w, "aeroway") == "runway"]
 
     # Clip, filter, simplify — still in metres, still y-up.
     def prep(rings, min_km2, tol):
         out = []
-        for r in rings:
+        for label, r in rings:
             r = clip_poly(r, rect)
             if len(r) >= 4 and ring_area_km2(r) >= min_km2:
                 srr = simplify(r, tol)
                 if len(srr) >= 4:
-                    out.append(srr)
+                    out.append((label, srr))
         return out
 
-    ocean_polys = [simplify(p, SIMPLIFY_M["ocean"]) for p in ocean_polys]
-    island_rings = prep(island_rings, 0.01, SIMPLIFY_M["ocean"])
+    ocean_polys = [("sea", simplify(p, SIMPLIFY_M["ocean"])) for p in ocean_polys]
+    island_rings = prep([("island", r) for r in island_rings], 0.01, SIMPLIFY_M["ocean"])
     water_rings = prep(water_rings, MIN_WATER_KM2, SIMPLIFY_M["water"])
-    runways = [simplify(r, SIMPLIFY_M["runway"]) for r in runways if len(r) >= 2]
+    runways = [(lbl, simplify(r, SIMPLIFY_M["runway"])) for lbl, r in runways if len(r) >= 2]
 
     # Park selection is "what T riders see", not "what is biggest": anything
     # sizeable within walking distance (~2.5 km) of a subway station makes the
@@ -563,20 +779,68 @@ def main():
     # Every walkable park above the size floor stays (small polygons are cheap
     # and they're the ones riders orient by); only distant landmarks are capped.
     all_parks = prep(park_rings, MIN_PARK_KM2, SIMPLIFY_M["park"])
-    core = [r for r in all_parks if near_subway(r)]
-    rest = sorted((r for r in all_parks if not near_subway(r)),
-                  key=ring_area_km2, reverse=True)[:10]
+    core = [t for t in all_parks if near_subway(t[1])]
+    rest = sorted((t for t in all_parks if not near_subway(t[1])),
+                  key=lambda t: ring_area_km2(t[1]), reverse=True)[:10]
     park_rings = core + rest
 
+    # Derive the water-crossing pins from the coastline + water geometry.
+    edges = []
+    for cid in coast_ids:
+        seq = [nodes[n] for n in ways[cid]["nodes"] if n in nodes]
+        edges += list(zip(seq, seq[1:]))
+    for _lbl, r in water_rings:
+        edges += list(zip(r, r[1:]))
+    added = 0
+    for a_id, b_id in WATER_CROSSINGS:
+        if a_id not in latlon or b_id not in latlon:
+            print(f"  ! crossing {a_id}->{b_id}: station not in the API", file=sys.stderr)
+            continue
+        pins = crossing_pins(to_plane(*latlon[a_id]), to_plane(*latlon[b_id]),
+                             schem[a_id], schem[b_id], edges)
+        if not pins:
+            print(f"  ! crossing {a_id}->{b_id}: no water found on the real line",
+                  file=sys.stderr)
+            continue
+        for src, dst in pins:
+            controls_src.append(src)
+            controls_dst.append(dst)
+            control_w.append(CROSSING_WEIGHT)
+            added += 1
+    print(f"  {added} derived crossing pins from {len(WATER_CROSSINGS)} crossings")
+
+    # Controls must be unique points for the triangulation (a pin can land on
+    # top of a station); later duplicates win, so a pin overrides.
+    uniq = {}
+    for p, q in zip(controls_src, controls_dst):
+        uniq[(round(p[0], 1), round(p[1], 1))] = (p, q)
+    controls_src = [v[0] for v in uniq.values()]
+    controls_dst = [v[1] for v in uniq.values()]
+
     print("Warping…")
-    warp = mls_warp(controls_src, controls_dst, control_w)
+    if os.environ.get("WARP", "affine") == "mls":
+        warp = mls_warp(controls_src, controls_dst, control_w)
+        print(f"  moving-least-squares over {len(controls_src)} controls")
+    else:
+        warp = piecewise_affine_warp(controls_src, controls_dst)
+        print(f"  piecewise affine over {len(controls_src)} controls, "
+              f"{warp.triangle_count} triangles")
 
     emitted = set()  # OSM sometimes double-tags the same ring (way + relation)
+    dropped, kept = [], []
 
-    def path_of(rings, closed=True):
+    def path_of(rings, closed=True, kind=""):
         ds = []
-        for r in rings:
+        for label, r in rings:
             pts = [warp(x, y) for x, y in densify(r)]
+            if closed:
+                a = poly_area_units(pts)
+                per = poly_perimeter_units(pts)
+                compact = (4 * math.pi * a / (per * per)) if per else 0.0
+                if a < MIN_WARPED_AREA:
+                    dropped.append((kind, label, round(a, 1), round(compact, 4)))
+                    continue
+                kept.append((kind, label, round(a, 1), round(compact, 4)))
             d = "M" + " L".join(f"{x:.1f} {y:.1f}" for x, y in pts)
             d += " Z" if closed else ""
             if d not in emitted:
@@ -587,10 +851,21 @@ def main():
     # `sea` renders as ONE evenodd path so island rings punch holes in the
     # ocean; inland `water` renders as individual paths so overlapping river
     # polygons just overdraw instead of XOR-ing each other away.
-    sea_ds = path_of(ocean_polys) + path_of(island_rings)
-    water_ds = path_of(water_rings)
-    park_ds = path_of(park_rings)
-    runway_ds = path_of(runways, closed=False)
+    sea_ds = path_of(ocean_polys, kind="sea") + path_of(island_rings, kind="island")
+    water_ds = path_of(water_rings, kind="water")
+    park_ds = path_of(park_rings, kind="park")
+    runway_ds = path_of(runways, closed=False, kind="runway")
+
+    if dropped:
+        print(f"  dropped {len(dropped)} degenerate ring(s) after warping "
+              f"(collapsed or hairline):")
+        for kind, label, a, c in sorted(dropped, key=lambda t: -t[2])[:12]:
+            print(f"    {kind:6s} {label[:38]:38s} area={a:7.1f} compactness={c}")
+    thin = sorted((k for k in kept if k[3] < 0.05), key=lambda t: t[3])[:5]
+    if thin:
+        print("  least-compact survivors (smearing candidates):")
+        for kind, label, a, c in thin:
+            print(f"    {kind:6s} {label[:38]:38s} area={a:7.1f} compactness={c}")
 
     total_pts = sum(d.count("L") + 1 for d in sea_ds + water_ds + park_ds + runway_ds)
     print(f"  sea {len(sea_ds)} rings, water {len(water_ds)} paths, "

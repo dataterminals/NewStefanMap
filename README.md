@@ -142,20 +142,33 @@ approximation that reads best when zoomed in.
 
 An optional basemap — water, walkable parks, Logan's runways — sits beneath
 the diagram (toggle under ⚙︎ settings). The schematic is deliberately
-non-geographic, so `scripts/gen-basemap.py` *warps geography to the diagram*: a
-moving-least-squares deformation anchored at every station (plus a few
-hand-placed pins for river crossings) bends OSM geometry so the Charles, the
-harbor, and the Common sit where the stations say they should. Regenerate and
-verify with:
+non-geographic, so `scripts/gen-basemap.py` *warps geography to the diagram*:
+it triangulates the ~260 stations and maps each triangle by the affine its
+three corners define (rubber-sheeting). That's exact at every station and
+strictly local, which matters because downtown stations sit ~200 m apart in
+reality but ~80 units apart on the diagram — a distortion no smooth global fit
+can absorb. An earlier moving-least-squares warp is still available via
+`WARP=mls`, but it smeared geometry badly enough that 46 rings collapsed into
+slivers, and every hand-placed correction dragged its neighbours off
+(whack-a-mole); the triangulated warp drops that to 3 and needs almost no
+hand-tuning. Regenerate and verify with:
 
 ```bash
 python scripts/gen-basemap.py     # rewrites src/basemap.js (responses cached)
 python scripts/check-basemap.py   # topological sanity: crossings + dry checks
 ```
 
-Three known soft spots at current tuning (6/9 in check-basemap.py): the Blue
-Line's harbor crossing, the Common's edge against Park St–Boylston, and a
-river lick near Harvard. All cosmetic, pending visual pin-tuning.
+One known soft spot (8/9 in check-basemap.py): the Charles grazes the
+Harvard–Central track. No station sits between Harvard and the river, so a
+single large triangle governs that gap; a lone corrective pin measurably made
+it worse, and fixing it properly needs a run of pins along the Cambridge
+riverbank.
+
+Two of these checks assert *adjacency* rather than crossing, because the data
+disproved the stronger claim: Science Park sits on the Charles River Dam (the
+crossing finder reports no water on the real line to North Station), and the
+Green Line runs under Tremont St along the Common's edge rather than through
+it.
 
 Basemap data © [OpenStreetMap](https://www.openstreetmap.org/copyright)
 contributors (ODbL). The app displays the required attribution whenever the

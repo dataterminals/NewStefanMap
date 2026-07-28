@@ -8,7 +8,7 @@ gen-basemap.py tweak; each test names the real-world fact it encodes.
 
 Run:  python scripts/check-basemap.py     (exit code = number of failures)
 """
-import os, re, sys
+import math, os, re, sys
 
 SRC = os.path.join(os.path.dirname(__file__), "..", "src", "basemap.js")
 
@@ -63,6 +63,19 @@ def crosses(a, b, rings):
     return False
 
 
+def seg_dist(p, a, b):
+    (ax, ay), (bx, by), (px, py) = a, b, p
+    dx, dy = bx - ax, by - ay
+    L2 = dx * dx + dy * dy
+    t = 0.0 if L2 == 0 else max(0.0, min(1.0, ((px - ax) * dx + (py - ay) * dy) / L2))
+    return math.hypot(px - (ax + t * dx), py - (ay + t * dy))
+
+
+def near(a, b, rings, limit):
+    """Closest approach of any ring to segment a-b is within `limit` units."""
+    return any(min(seg_dist(p, a, b) for p in r) <= limit for r in rings)
+
+
 def main():
     water, park = blocks()
     tests = [
@@ -71,14 +84,19 @@ def main():
          crosses(S["knncl"], S["chmnl"], water), True),
         ("Orange crosses the Charles (Community College->North Station)",
          crosses(S["ccmnl"], S["north"], water), True),
-        ("Green crosses the Charles (Science Park->North Station)",
-         crosses(S["spmnl"], S["north"], water), True),
+        # Adjacency, not crossing: Science Park sits ON the Charles River Dam,
+        # so the real line to North Station runs along the water rather than
+        # over it (gen-basemap's crossing finder confirms it hits no water).
+        ("Green runs alongside the Charles (Science Park->North Station)",
+         near(S["spmnl"], S["north"], water, 25), True),
         ("Blue crosses the harbor (Aquarium->Maverick)",
          crosses(S["aqucl"], S["mvbcl"], water), True),
         ("Red crosses Fort Point Channel (South Station->Broadway)",
          crosses(S["sstat"], S["brdwy"], water), True),
-        ("Park St->Boylston runs along a park (Boston Common)",
-         crosses(S["pktrm"], S["boyls"], park), True),
+        # Also adjacency: the Green Line runs under Tremont St along the
+        # Common's eastern edge — it does not pass through the Common.
+        ("Park St->Boylston runs along the Common",
+         near(S["pktrm"], S["boyls"], park, 25), True),
         ("Harvard->Central stays dry", crosses(S["harsq"], S["cntsq"], water), False),
         ("Porter->Davis stays dry", crosses(S["portr"], S["davis"], water), False),
         ("Harvard->Porter stays dry", crosses(S["harsq"], S["portr"], water), False),

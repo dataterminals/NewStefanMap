@@ -504,6 +504,7 @@ class App {
     this.mode = mode;
     localStorage.setItem('tmap_mode', mode);
     this.map.setMode(mode);
+    this._applyBasemap();
     this._buildLegend();
     this._syncLayerToggle();
     this.closeSheet();
@@ -520,8 +521,10 @@ class App {
     this._applyBasemap();
   }
   _applyBasemap() {
+    // The underlay is drawn to the subway diagram's proportions, so it only
+    // renders there; the note tracks whether it's actually on screen.
     this.map.setBasemapVisible(this.basemapOn);
-    $('#map').classList.toggle('no-basemap', !this.basemapOn);
+    $('#map').classList.toggle('no-basemap', !(this.basemapOn && this.mode === 'subway'));
   }
 
   _syncLayerToggle() {
@@ -824,8 +827,8 @@ class App {
         <span>Show geography</span>
         <input id="basemap-toggle" type="checkbox" ${this.basemapOn ? 'checked' : ''}>
       </label>
-      <p class="hint">Water, parks, and Logan's runways, warped to fit the diagram —
-      orientation without clutter. Map data © OpenStreetMap contributors.</p>
+      <p class="hint">Rivers, harbour, and green space, drawn to fit the diagram rather
+      than surveyed — orientation without clutter. Shown in the Subway view.</p>
       <label class="field">
         <span>MBTA API key</span>
         <input id="api-key" type="text" placeholder="paste key (optional)" value="${cur}">

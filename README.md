@@ -138,41 +138,48 @@ Because the subway schematic is only loosely geographic, the two layers can't
 align perfectly everywhere; the commuter-rail lines are a schematic
 approximation that reads best when zoomed in.
 
-## Geographic underlay (OpenStreetMap)
+## Geography underlay
 
-An optional basemap — water, walkable parks, Logan's runways — sits beneath
-the diagram (toggle under ⚙︎ settings). The schematic is deliberately
-non-geographic, so `scripts/gen-basemap.py` *warps geography to the diagram*:
-it triangulates the ~260 stations and maps each triangle by the affine its
-three corners define (rubber-sheeting). That's exact at every station and
-strictly local, which matters because downtown stations sit ~200 m apart in
-reality but ~80 units apart on the diagram — a distortion no smooth global fit
-can absorb. An earlier moving-least-squares warp is still available via
-`WARP=mls`, but it smeared geometry badly enough that 46 rings collapsed into
-slivers, and every hand-placed correction dragged its neighbours off
-(whack-a-mole); the triangulated warp drops that to 3 and needs almost no
-hand-tuning. Regenerate and verify with:
+An optional underlay — rivers, harbour, ponds and green space — sits beneath
+the diagram (toggle under ⚙︎ settings, Subway view only). It is **drawn, not
+surveyed**: `scripts/make-basemap.mjs` holds about twenty shapes authored
+directly in the diagram's own coordinate space.
+
+That is a deliberate reversal. The first version derived the underlay from
+OpenStreetMap and warped it onto the schematic — first with a moving-least-
+squares fit, then with piecewise-affine rubber-sheeting over a triangulation of
+the stations. The second warp was much better by every measure I had (8/9 on a
+topology suite, collapsed rings down from 46 to 3), and still looked like
+melted spaghetti, because the diagram is topological: downtown is inflated
+~10×, the Green C branch is straightened, commuter rail is radially compressed.
+Real coastlines pushed through that come out *correct relative to the stations*
+and illegible to a human. The tests measured the first property and were blind
+to the second. Every good transit map solves this the same way — the Tube map's
+Thames is a drawn ribbon, not a survey.
+
+Drawn does not mean unchecked. The generator validates every shape against real
+station coordinates and refuses to write if a station would end up in the
+water, distinguishing stations that may sit *inside* a shape (Science Park is
+genuinely mid-river on the Charles River Dam) from those that may only hug a
+shore (Aquarium and Maverick face each other across the harbour). That check
+has caught real mistakes: North Quincy and Wollaston swallowed by the bay,
+Boylston inside the Common, the Mystic running through Gilman Square.
 
 ```bash
-python scripts/gen-basemap.py     # rewrites src/basemap.js (responses cached)
-python scripts/check-basemap.py   # topological sanity: crossings + dry checks
+node scripts/make-basemap.mjs        # validate + rewrite src/basemap.js
+node scripts/make-basemap.mjs --dry  # validate only
+node scripts/preview-basemap.mjs     # render docs/basemap-preview.svg
 ```
 
-One known soft spot (8/9 in check-basemap.py): the Charles grazes the
-Harvard–Central track. No station sits between Harvard and the river, so a
-single large triangle governs that gap; a lone corrective pin measurably made
-it worse, and fixing it properly needs a run of pins along the Cambridge
-riverbank.
+The shapes are drawn to the subway diagram's proportions, so the underlay hides
+in the Rail and Both views: the commuter-rail layer is radially compressed onto
+the same canvas, which parks Beverly Farms and West Hingham exactly where open
+ocean belongs, and no single shape satisfies both layouts.
 
-Two of these checks assert *adjacency* rather than crossing, because the data
-disproved the stronger claim: Science Park sits on the Charles River Dam (the
-crossing finder reports no water on the real line to North Station), and the
-Green Line runs under Tremont St along the Common's edge rather than through
-it.
-
-Basemap data © [OpenStreetMap](https://www.openstreetmap.org/copyright)
-contributors (ODbL). The app displays the required attribution whenever the
-underlay is visible.
+Because nothing here is traced from survey data, there is no upstream source to
+credit — the app shows a "geography stylised to fit the diagram" note instead,
+which is both the honest claim and a warning not to navigate by it. The
+superseded OSM pipeline is kept in `scripts/gen-basemap.py` for reference.
 
 ## Project layout
 
@@ -184,9 +191,11 @@ underlay is visible.
 | `scripts/gen-cr.py`  | Regenerates `cr-geometry.js` from the GTFS API |
 | `src/traveltimes.js` | Generated median segment travel times (glide pacing) |
 | `scripts/gen-traveltimes.py` | Regenerates `traveltimes.js` from TransitMatters |
-| `src/basemap.js` | Generated OSM underlay, warped to the schematic |
-| `scripts/gen-basemap.py` | Regenerates `basemap.js` (OSM + MLS warp) |
-| `scripts/check-basemap.py` | Topological sanity tests for the underlay |
+| `src/basemap.js` | Generated geography underlay (drawn, station-validated) |
+| `scripts/make-basemap.mjs` | Authors + validates `basemap.js` |
+| `scripts/preview-basemap.mjs` | Renders a standalone SVG of the map |
+| `scripts/gen-basemap.py` | Superseded OSM-warping pipeline, kept for reference |
+| `scripts/check-basemap.py` | Topology tests for the old warped underlay |
 | `scripts/serve.py` | Dev server (no-cache static hosting) |
 | `src/api.js`    | MBTA v3 API client (vehicles, predictions, audit) |
 | `src/render.js` | SVG map construction, layer modes, pan/zoom |
